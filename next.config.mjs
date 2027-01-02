@@ -33,6 +33,16 @@ const nextConfig = {
       destination: "https://wattstheprice.vercel.app/:path*",
       permanent: true,
     },
+    // Links to beat a score that are already out there point at the front page
+    {
+      source: "/",
+      has: [
+        { type: "query", key: "week" },
+        { type: "query", key: "beat" },
+      ],
+      destination: "/week",
+      permanent: false,
+    },
   ],
 };
 export default nextConfig;

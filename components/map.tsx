@@ -1,19 +1,20 @@
 "use client";
 
-import { Pause, Play } from "lucide-react";
-import { useId, useMemo, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import { Expand, Minus, Pause, Play, Plus } from "lucide-react";
+import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from "react";
 
-import { useWidth, type Playing } from "@/components/charts";
+import { Frame, alongDay, stepped, type Playing } from "@/components/charts";
 import { Ron } from "@/components/people";
 import { Pick, Quiet } from "@/components/ui";
-import { pounds } from "@/lib/cast";
+import type { Looking } from "@/hooks/use-view";
 import { cn } from "@/lib/cn";
-import { BRITAIN, MAP, NEARBY } from "@/lib/coast";
+import { BRITAIN, NEARBY } from "@/lib/coast";
 import { average, averageOver, clock, dayName, type Day } from "@/lib/day";
 import { useStationDays, useStations } from "@/lib/queries";
 import {
   KIND_NAMES,
   dayTotals,
+  isStore,
   type Live,
   type Priced,
   type Shift,
@@ -22,7 +23,9 @@ import {
   type StationKind,
   type Totals,
 } from "@/lib/station";
-import { money, num } from "@/lib/units";
+import { STEPS, stepOf } from "@/lib/steps";
+import { money, num, pounds } from "@/lib/units";
+import { ALL, CLOSEST, SHAPE, closer, moved, showing, zoomOf, type View } from "@/lib/view";
 
 /* ---------- What's shown ---------- */
 
@@ -36,16 +39,18 @@ const INK: Record<StationKind, string> = {
   gas: "var(--source-gas)",
   biomass: "var(--source-other)",
   hydro: "var(--source-other)",
-  pumped: "var(--source-other)",
-  battery: "var(--source-other)",
+  pumped: "var(--source-pumped)",
+  battery: "var(--source-battery)",
 };
-/** The rest share a colour, as they do on the charts */
+/** Hydro and biomass share a colour, as they do on the charts */
 const GROUPS = {
   wind: ["wind"],
   solar: ["solar"],
   nuclear: ["nuclear"],
   gas: ["gas"],
-  rest: ["biomass", "hydro", "pumped", "battery"],
+  battery: ["battery"],
+  pumped: ["pumped"],
+  rest: ["biomass", "hydro"],
 } as const satisfies Record<string, readonly StationKind[]>;
 type Group = keyof typeof GROUPS;
 const GROUP_NAMES: Record<Group, string> = {
@@ -53,44 +58,20 @@ const GROUP_NAMES: Record<Group, string> = {
   solar: "Solar",
   nuclear: "Nuclear",
   gas: "Gas",
-  rest: "Hydro, batteries, biomass",
+  battery: "Batteries",
+  pumped: "Pumped hydro",
+  rest: "Hydro, biomass",
 };
 const groupOf = (k: StationKind) =>
   (Object.keys(GROUPS) as Group[]).find((g) => (GROUPS[g] as readonly StationKind[]).includes(k))!;
 
-/** Under or over the average price, in five steps */
-const STEPS = [
-  { to: 80, ink: "var(--map-low)", name: "Under 80%" },
-  { to: 95, ink: "var(--map-lowish)", name: "80 to 95%" },
-  { to: 105, ink: "var(--map-even)", name: "About average" },
-  { to: 120, ink: "var(--map-highish)", name: "105 to 120%" },
-  { to: Number.POSITIVE_INFINITY, ink: "var(--map-high)", name: "Over 120%" },
-];
-const stepOf = (part: number) => STEPS.find((s) => part < s.to)!;
 const LESS = "var(--map-low)";
 const MORE = "var(--map-high)";
-
-const PLACES = {
-  all: "All of it",
-  highlands: "Highlands",
-  scotland: "South Scotland",
-  north: "The north",
-  south: "The south",
-} as const;
-type Place = keyof typeof PLACES;
-const SHAPE = MAP.height / MAP.width;
-const LOOK: Record<Place, { x: number; y: number; w: number }> = {
-  all: { x: 0, y: 0, w: MAP.width },
-  highlands: { x: 135, y: 215, w: 345 },
-  scotland: { x: 165, y: 465, w: 250 },
-  north: { x: 250, y: 505, w: 330 },
-  south: { x: 160, y: 665, w: 310 },
-};
 
 type Seen = Station & {
   now: Totals;
   shift?: Shift;
-  /** MW: over the day, or at the time that's picked */ mw: number;
+  /** MW: over the day, or at the time that's picked, when it's below nothing for a store that's filling up */ mw: number;
   less: number;
   more: number;
 };
@@ -131,71 +112,68 @@ function look(
 /* ---------- The map ---------- */
 
 const radius = (mw: number, show: Show) =>
-  Math.sqrt(Math.max(0, mw)) * (show === "moved" ? 1.35 : 0.92);
+  Math.sqrt(Math.abs(mw)) * (show === "moved" ? 1.35 : 0.92);
 const vane = "M-0.700 0C-2 -4 -1.400 -10 0 -15C1 -10 1.400 -4 0.700 0Z";
+/** The smallest anything's drawn, so it can be seen */
+const DOT = 2.2;
+/** How much smaller the circles are drawn as it gets closer. They grow on the screen, but slower than the land between them. */
+const shrunk = (view: View) => 1 / zoomOf(view) ** 0.55;
 
+/** One station, drawn about (0, 0). */
 function Mark({
   s,
   show,
   avg,
-  zoom,
+  turns,
   picked,
 }: {
   s: Seen;
   show: Show;
   avg: number;
-  zoom: number;
+  turns: boolean;
   picked: boolean;
 }) {
-  const by = zoom ** 0.55;
-  const size = (mw: number) => radius(mw, show) / by;
-  const dot = 2.2 / by;
   const ring = (r: number) =>
-    picked && (
-      <circle r={r + 4 / by} fill="none" className="stroke-text" strokeWidth={2.4 / zoom ** 0.7} />
-    );
-  const at = `translate(${s.x} ${s.y})`;
+    picked && <circle r={r + 4} fill="none" className="stroke-text" strokeWidth="2.400" />;
+  const still = (
+    <>
+      <circle r={DOT * 0.8} className="fill-muted" opacity="0.35" />
+      {ring(DOT)}
+    </>
+  );
   if (show === "moved") {
-    const big = Math.max(size(s.less), size(s.more));
-    if (big < 0.8 / by) {
-      return (
-        <g transform={at}>
-          <circle r={dot * 0.8} className="fill-muted" opacity="0.35" />
-          {ring(dot)}
-        </g>
-      );
-    }
+    const [less, more] = [radius(s.less, show), radius(s.more, show)];
+    if (Math.max(less, more) < 0.8) return still;
     return (
-      <g transform={at}>
-        {s.less > 0 && (
-          <circle
-            r={Math.max(dot, size(s.less))}
-            fill={LESS}
-            opacity="0.82"
-            className="stroke-card"
-            strokeWidth={1 / by}
-          />
+      <>
+        {[
+          { r: less, ink: LESS },
+          { r: more, ink: MORE },
+        ].map(
+          ({ r, ink }) =>
+            r > 0 && (
+              <circle
+                key={ink}
+                r={Math.max(DOT, r)}
+                fill={ink}
+                opacity="0.82"
+                className="stroke-card"
+                strokeWidth="1"
+              />
+            ),
         )}
-        {s.more > 0 && (
-          <circle
-            r={Math.max(dot, size(s.more))}
-            fill={MORE}
-            opacity="0.82"
-            className="stroke-card"
-            strokeWidth={1 / by}
-          />
-        )}
-        {ring(big)}
-      </g>
+        {ring(Math.max(less, more))}
+      </>
     );
   }
-  const r = size(s.mw);
-  if (s.mw < 0.5) {
+  if (Math.abs(s.mw) < 0.5) return still;
+  const r = Math.max(DOT, radius(s.mw, show));
+  if (s.mw < 0) {
     return (
-      <g transform={at}>
-        <circle r={dot * 0.8} className="fill-muted" opacity="0.35" />
-        {ring(dot)}
-      </g>
+      <>
+        <circle r={r} className="fill-card" stroke={INK[s.kind]} strokeWidth="3.500" />
+        {ring(r)}
+      </>
     );
   }
   const fill =
@@ -204,16 +182,9 @@ function Mark({
         ? "var(--map-even)"
         : stepOf((s.now.gwa / avg) * 100).ink
       : INK[s.kind];
-  const turns = s.kind === "wind" && r * zoom > 7;
   return (
-    <g transform={at}>
-      <circle
-        r={Math.max(dot, r)}
-        fill={fill}
-        opacity="0.88"
-        className="stroke-card"
-        strokeWidth={1 / by}
-      />
+    <>
+      <circle r={r} fill={fill} opacity="0.88" className="stroke-card" strokeWidth="1" />
       {turns && (
         <g transform={`scale(${r / 17})`}>
           <g
@@ -232,16 +203,76 @@ function Mark({
           <circle r="1.800" fill="#ffffff" />
         </g>
       )}
-      {ring(Math.max(dot, r))}
-    </g>
+      {ring(r)}
+    </>
   );
 }
+
+type Point = { x: number; y: number };
+const apart = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
+const halfway = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+/** Where on the map a point on the screen is. */
+const spotAt = (v: View, box: DOMRect, p: Point) => ({
+  x: v.x + ((p.x - box.left) * v.w) / box.width,
+  y: v.y + ((p.y - box.top) * v.w) / box.width,
+});
+/** Where the fingers on it, or the mouse, have got to, and how to follow them. */
+function useHands({ view, put }: Looking, onTap: (at: Point, box: DOMRect) => void) {
+  const down = useRef(new Map<number, Point>());
+  const tap = useRef<Point | null>(null);
+  const off = (e: PointerEvent<SVGSVGElement>) => down.current.delete(e.pointerId);
+  return {
+    // All of it's in view to begin with, so one finger on it is somebody scrolling past
+    className: zoomOf(view) > 1 ? "cursor-grab touch-none active:cursor-grabbing" : "touch-pan-y",
+    onPointerDown: (e: PointerEvent<SVGSVGElement>) => {
+      const at = { x: e.clientX, y: e.clientY };
+      down.current.set(e.pointerId, at);
+      tap.current = down.current.size === 1 ? at : null;
+      e.currentTarget.setPointerCapture(e.pointerId);
+    },
+    onPointerMove: (e: PointerEvent<SVGSVGElement>) => {
+      const from = down.current.get(e.pointerId);
+      if (!from) return;
+      const to = { x: e.clientX, y: e.clientY };
+      const other = [...down.current].find(([id]) => id !== e.pointerId)?.[1];
+      const box = e.currentTarget.getBoundingClientRect();
+      down.current.set(e.pointerId, to);
+      if (tap.current && apart(tap.current, to) > 10) tap.current = null;
+      put((v) => {
+        const [was, is] = other ? [halfway(from, other), halfway(to, other)] : [from, to];
+        const near = other
+          ? closer(v, apart(to, other) / Math.max(1, apart(from, other)), spotAt(v, box, was))
+          : v;
+        const per = near.w / box.width;
+        return moved(near, (was.x - is.x) * per, (was.y - is.y) * per);
+      });
+    },
+    onPointerUp: (e: PointerEvent<SVGSVGElement>) => {
+      off(e);
+      if (tap.current) onTap(tap.current, e.currentTarget.getBoundingClientRect());
+      tap.current = null;
+    },
+    onPointerCancel: (e: PointerEvent<SVGSVGElement>) => {
+      off(e);
+      tap.current = null;
+    },
+  };
+}
+
+/** A notch of a mouse wheel, or a pinch on a trackpad, which comes as lots of wee ones with Ctrl held down. */
+const wheeled = (e: WheelEvent) => {
+  const by = e.deltaY * (e.deltaMode === WheelEvent.DOM_DELTA_LINE ? 16 : 1);
+  return Math.exp(-Math.max(-30, Math.min(30, by)) * 0.012);
+};
+
+const CORNER =
+  "grid size-11 place-items-center rounded-lg border border-edge bg-card text-text hover:bg-soft disabled:text-muted disabled:opacity-60";
 
 function Drawing({
   seen,
   show,
   avg,
-  place,
+  looking,
   picked,
   onPick,
   label,
@@ -249,73 +280,130 @@ function Drawing({
   seen: Seen[];
   show: Show;
   avg: number;
-  place: Place;
+  looking: Looking;
   picked: number | null;
   onPick: (id: number) => void;
   label: string;
 }) {
-  const view = LOOK[place];
-  const zoom = MAP.width / view.w;
-  const from = useRef<{ x: number; y: number } | null>(null);
-  const sizeOf = (s: Seen) => (show === "moved" ? Math.max(s.less, s.more) : s.mw);
-  const tap = (e: PointerEvent<SVGSVGElement>) => {
-    const start = from.current;
-    from.current = null;
-    // A scroll that began on the map isn't a tap
-    if (!start || Math.hypot(e.clientX - start.x, e.clientY - start.y) > 10) return;
-    const box = e.currentTarget.getBoundingClientRect();
-    const per = view.w / box.width;
-    const [x, y] = [view.x + (e.clientX - box.left) * per, view.y + (e.clientY - box.top) * per];
+  const { view, put, glide } = looking;
+  const map = useRef<SVGSVGElement>(null);
+  const zoom = zoomOf(view);
+  const scale = shrunk(view);
+  const sizeOf = (s: Seen) => (show === "moved" ? Math.max(s.less, s.more) : Math.abs(s.mw));
+  const hands = useHands(looking, (at, box) => {
+    const spot = spotAt(view, box, at);
     // The nearest edge wins, so a wee one beside a big one can still be got at
-    const far = (s: Seen) =>
-      Math.hypot(s.x - x, s.y - y) - (radius(sizeOf(s), show) / zoom ** 0.55) * 0.6;
+    const far = (s: Seen) => apart(s, spot) - radius(sizeOf(s), show) * scale * 0.6;
     const near = seen.reduce((a, b) => (far(a) < far(b) ? a : b));
-    if (far(near) < 26 * per) onPick(near.id);
-  };
+    if (far(near) < (26 * view.w) / box.width) onPick(near.id);
+  });
+  useEffect(() => {
+    const svg = map.current;
+    if (!svg) return;
+    const nearer = (times: number, e: MouseEvent) => {
+      const box = svg.getBoundingClientRect();
+      const at = { x: e.clientX, y: e.clientY };
+      return (v: View) => closer(v, times, spotAt(v, box, at));
+    };
+    const turn = (e: WheelEvent) => {
+      // Without Ctrl it's somebody scrolling down the page
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      put(nearer(wheeled(e), e));
+    };
+    const twice = (e: MouseEvent) => glide(nearer(2, e));
+    // React's own can't stop the browser zooming the whole page
+    svg.addEventListener("wheel", turn, { passive: false });
+    svg.addEventListener("dblclick", twice);
+    return () => {
+      svg.removeEventListener("wheel", turn);
+      svg.removeEventListener("dblclick", twice);
+    };
+  }, [put, glide]);
   // Biggest first, so the wee ones are on top, and whichever's picked is on top of them all
   const order = seen.toSorted(
     (a, b) => Number(a.id === picked) - Number(b.id === picked) || sizeOf(b) - sizeOf(a),
   );
   return (
-    <svg
-      viewBox={`${view.x} ${view.y} ${view.w} ${view.w * SHAPE}`}
-      role="img"
-      aria-label={label}
-      className="block w-full cursor-pointer touch-pan-y rounded-xl select-none"
-      style={{ background: "var(--map-sea)" }}
-      onPointerDown={(e) => (from.current = { x: e.clientX, y: e.clientY })}
-      onPointerUp={tap}
-    >
-      <path d={NEARBY} fill="var(--map-near)" />
-      <path
-        d={BRITAIN}
-        fill="var(--map-land)"
-        stroke="var(--map-shore)"
-        strokeWidth={1.4 / zoom}
-        strokeLinejoin="round"
-      />
-      {/* Ron's gone to have a look at Dogger Bank */}
-      <g transform="translate(560 262)" aria-hidden>
-        <g className="bob">
-          <g transform="translate(2 -9) scale(1.300)">
-            <Ron />
-          </g>
-          <path d="M-26 -4H30L22 12H-17Z" fill="#e3202c" />
-          <path d="M-26 -4H30L28 1H-23.500Z" fill="#ffcb2e" />
-        </g>
+    <div className="relative">
+      <svg
+        ref={map}
+        {...hands}
+        viewBox={`${view.x} ${view.y} ${view.w} ${view.w * SHAPE}`}
+        role="img"
+        aria-label={label}
+        className={cn("block w-full rounded-xl select-none", hands.className)}
+        style={{ background: "var(--map-sea)" }}
+      >
+        <path d={NEARBY} fill="var(--map-near)" />
         <path
-          d="M-40 14q8 -6 16 0t16 0t16 0t16 0t16 0"
-          fill="none"
-          stroke="#ffffff"
-          strokeWidth="2.500"
-          strokeLinecap="round"
-          opacity="0.7"
+          d={BRITAIN}
+          fill="var(--map-land)"
+          stroke="var(--map-shore)"
+          strokeWidth={1.4 / zoom}
+          strokeLinejoin="round"
         />
-      </g>
-      {order.map((s) => (
-        <Mark key={s.id} s={s} show={show} avg={avg} zoom={zoom} picked={s.id === picked} />
-      ))}
-    </svg>
+        {/* The cat's gone to have a look at Dogger Bank */}
+        <g transform="translate(560 262)" aria-hidden>
+          <g className="bob">
+            <g transform="translate(2 -9) scale(1.300)">
+              <Ron />
+            </g>
+            <path d="M-26 -4H30L22 12H-17Z" fill="#e3202c" />
+            <path d="M-26 -4H30L28 1H-23.500Z" fill="#ffcb2e" />
+          </g>
+          <path
+            d="M-40 14q8 -6 16 0t16 0t16 0t16 0t16 0"
+            fill="none"
+            stroke="#ffffff"
+            strokeWidth="2.500"
+            strokeLinecap="round"
+            opacity="0.7"
+          />
+        </g>
+        {order.map((s) => (
+          <g key={s.id} transform={`translate(${s.x} ${s.y}) scale(${scale})`}>
+            <Mark
+              s={s}
+              show={show}
+              avg={avg}
+              turns={s.kind === "wind" && radius(s.mw, show) * scale * zoom > 7}
+              picked={s.id === picked}
+            />
+          </g>
+        ))}
+      </svg>
+      <div role="group" aria-label="Zoom" className="absolute top-2 right-2 flex gap-1.5">
+        {zoom > 1 && (
+          <button
+            type="button"
+            aria-label="Show all of it"
+            className={CORNER}
+            onClick={() => glide(() => ALL)}
+          >
+            <Expand className="size-5" aria-hidden />
+          </button>
+        )}
+        <button
+          type="button"
+          aria-label="Zoom out"
+          disabled={zoom <= 1}
+          className={CORNER}
+          onClick={() => glide((v) => closer(v, 0.5))}
+        >
+          <Minus className="size-5" aria-hidden />
+        </button>
+        <button
+          type="button"
+          aria-label="Zoom in"
+          disabled={zoom >= CLOSEST}
+          className={CORNER}
+          onClick={() => glide((v) => closer(v, 2))}
+        >
+          <Plus className="size-5" aria-hidden />
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -366,136 +454,124 @@ function Key({ show, off, onOff }: { show: Show; off: Set<Group>; onOff: (g: Gro
 
 /* ---------- One station ---------- */
 
-/** What it generated through the day, and what it would've if it hadn't been told to stop. */
+/** What it did through the day, what it would've if it hadn't been told to stop, and the price under that. */
 function ShiftChart({
   s,
   day,
-  live,
   at,
   onAt,
 }: {
   s: Seen;
   day: Priced;
-  live: boolean;
   at: number | null;
   onAt: (n: number | null) => void;
 }) {
-  const { ref, width } = useWidth();
-  const [H, L] = [112, 44];
   const halves = day.price.length;
-  // Today's drawn with room for the rest of it
-  const wide = live ? Math.max(48, halves) : halves;
   const mw = Array.from({ length: halves }, (_, i) => s.shift?.mw?.[i] ?? 0);
-  // Told to generate less, a battery or a pumped hydro station fills up, which isn’t something it would have generated
-  const held = s.now.down >= 0.05 && s.kind !== "battery" && s.kind !== "pumped";
+  // Told to generate less, a store fills up, which isn’t something it would have generated
+  const held = s.now.down >= 0.05 && !isStore(s.kind);
   const could = mw.map((n, i) => n + (held ? (s.shift?.down?.[i] ?? 0) * 2 : 0));
-  const top = Math.max(...could, 1) * 1.08;
-  const x = (i: number) => L + (i / wide) * (width - L - 4);
-  const y = (n: number) => 6 + (1 - n / top) * (H - 28);
-  const steps = (all: number[]) =>
-    all
-      .map((n, i) => `${i ? "L" : "M"}${x(i).toFixed(1)} ${y(n).toFixed(1)}H${x(i + 1).toFixed(1)}`)
-      .join("");
-  const point = (e: PointerEvent<SVGSVGElement>) =>
-    onAt(
-      Math.max(
-        0,
-        Math.min(
-          halves - 1,
-          Math.floor(
-            ((e.clientX - e.currentTarget.getBoundingClientRect().left - L) / (width - L - 4)) *
-              wide,
-          ),
-        ),
-      ),
-    );
+  const [least, most] = [Math.min(0, ...mw), Math.max(...could, 1)];
+  const [cheap, dear] = [Math.min(0, ...day.price), Math.max(...day.price, 20)];
+  const shared = { along: alongDay(halves), filled: halves, at, onAt };
   return (
-    <figure ref={ref}>
-      <figcaption className="flex flex-wrap gap-x-4 text-sm">
-        <span className="flex items-center gap-1.5">
-          <span aria-hidden className="size-3 rounded-[3px]" style={{ background: INK[s.kind] }} />
-          {s.shift?.about ? "Generated, about, MW" : "Generated, MW"}
-        </span>
-        {held && (
+    <div className="flex flex-col gap-2">
+      <figure>
+        <figcaption className="flex flex-wrap gap-x-4 text-sm">
           <span className="flex items-center gap-1.5">
-            <span aria-hidden className="w-5 border-t-2 border-dashed border-text" />
-            If it hadn’t been told to generate less
+            <span
+              aria-hidden
+              className="size-3 rounded-[3px]"
+              style={{ background: INK[s.kind] }}
+            />
+            {s.shift?.about ? "Generated, about, MW" : "Generated, MW"}
+            {at !== null && <strong className="tabular-nums">{num(mw[at])}</strong>}
           </span>
-        )}
-      </figcaption>
-      <svg
-        width={width}
-        height={H}
-        role="img"
-        aria-label={`${s.name} generated at most ${num(Math.max(...mw))} MW, and on average ${num((s.now.gwh * 2000) / halves)}.`}
-        className="block touch-pan-y select-none"
-        onPointerDown={point}
-        onPointerMove={(e) => (e.buttons || e.pointerType === "mouse") && point(e)}
-      >
-        {[0, top / 1.08].map((n) => (
-          <g key={n}>
-            <line x1={L} x2={width - 4} y1={y(n)} y2={y(n)} className="stroke-edge" />
-            <text
-              x={L - 6}
-              y={y(n) + 4}
-              textAnchor="end"
-              className="fill-muted text-[13px] tabular-nums"
-            >
-              {num(n)}
-            </text>
-          </g>
-        ))}
-        <path d={`${steps(mw)}V${y(0)}H${L}Z`} fill={INK[s.kind]} />
-        {held && (
-          <path
-            d={steps(could)}
-            fill="none"
-            className="stroke-text"
-            strokeWidth="2"
-            strokeDasharray="4 4"
-          />
-        )}
-        {at !== null && (
-          <rect
-            x={x(at)}
-            y="2"
-            width={Math.max(2, x(1) - x(0))}
-            height={H - 24}
-            className="fill-text"
-            opacity="0.25"
-          />
-        )}
-        {[0, 12, 24, 36].map((h) => (
-          <text
-            key={h}
-            x={x(h)}
-            y={H - 4}
-            textAnchor={h ? "middle" : "start"}
-            className="fill-muted text-[13px]"
-          >
-            {clock(h).replace("12pm", "Midday")}
-          </text>
-        ))}
-      </svg>
-    </figure>
+          {least < 0 && <span className="text-muted">Filling up’s under the line</span>}
+          {held && (
+            <span className="flex items-center gap-1.5">
+              <span aria-hidden className="w-5 border-t-2 border-dashed border-text" />
+              If it hadn’t been told to generate less
+            </span>
+          )}
+        </figcaption>
+        <Frame
+          {...shared}
+          height={124}
+          low={least * 1.08}
+          top={most * 1.08}
+          lines={3}
+          label={`${s.name} generated at most ${num(Math.max(...mw))} MW, and on average ${num((s.now.gwh * 2000) / halves)}.${least < 0 ? ` It filled up at up to ${num(-least)} MW.` : ""}`}
+        >
+          {(to) => (
+            <>
+              <path
+                d={`${stepped(
+                  to,
+                  mw.map((n) => Math.max(0, n)),
+                )}V${to.y(0)}H${to.x(0)}Z`}
+                fill={INK[s.kind]}
+              />
+              {least < 0 && (
+                <path
+                  d={`${stepped(
+                    to,
+                    mw.map((n) => Math.min(0, n)),
+                  )}V${to.y(0)}H${to.x(0)}Z`}
+                  fill={INK[s.kind]}
+                  opacity="0.6"
+                />
+              )}
+              {held && (
+                <path
+                  d={stepped(to, could)}
+                  fill="none"
+                  className="stroke-text"
+                  strokeWidth="2"
+                  strokeDasharray="4 4"
+                />
+              )}
+            </>
+          )}
+        </Frame>
+      </figure>
+      <figure>
+        <figcaption className="flex items-center gap-1.5 text-sm">
+          <span aria-hidden className="h-1 w-5 rounded-full bg-chart" />
+          Market price, £ a MWh
+          {at !== null && <strong className="tabular-nums">{pounds(day.price[at])}</strong>}
+        </figcaption>
+        <Frame
+          {...shared}
+          height={96}
+          low={cheap * 1.1}
+          top={dear * 1.1}
+          lines={2}
+          label={`The market price ran from ${pounds(Math.min(...day.price))} to ${pounds(dear)} a MWh.`}
+        >
+          {(to) => (
+            <path
+              d={stepped(to, day.price)}
+              fill="none"
+              className="stroke-chart"
+              strokeWidth="2.500"
+              strokeLinejoin="round"
+            />
+          )}
+        </Frame>
+      </figure>
+    </div>
   );
 }
 
-function remark(s: Seen, one: boolean) {
+/** Something worth knowing about what it did, if there is anything. */
+function remark(s: Seen) {
   const t = s.now;
   if (s.kind === "wind" && t.down > t.gwh && t.down > 0.2) {
-    return "Ready and willing, and told to sit still. It’s wires we’re short of, not wind.";
+    return "It was told to stop for more than it generated, most likely because the wires to where it’s wanted were full.";
   }
-  if (t.gwh === 0 && s.kind === "gas") {
-    return one ? "Not needed. Bernie’s delighted." : "Hardly needed.";
-  }
-  if (t.gwh === 0) return one ? "Had the day off." : "Had the year off.";
-  if (t.up > t.gwh * 0.4 && s.kind === "gas") {
+  if (t.up > t.gwh * 0.4 && t.up > 0.05 && s.kind === "gas") {
     return "A lot of that was by request, to fill in where the wires can’t reach.";
-  }
-  if (s.kind === "battery") return "Buys low, sells high, has a nap. Celia’s very proud.";
-  if (s.kind === "pumped") {
-    return "Water at the top, water at the bottom, and everybody’s kettle in between.";
   }
   return null;
 }
@@ -540,6 +616,7 @@ function Card({
   live,
   planned,
   avg,
+  at,
   play,
 }: {
   s: Seen;
@@ -547,30 +624,40 @@ function Card({
   live: boolean;
   planned: boolean;
   avg: number;
+  at: number | null;
   play: Playing;
 }) {
-  const at = day ? play.at : null;
   const t = s.now;
-  const note = live ? null : remark(s, day !== null);
+  const note = live ? null : remark(s);
+  const store = isStore(s.kind);
   const about = s.shift?.about ? "About " : "";
   const paid = [
     paidFor(s.kind, "less", t.down, t.downPaid, day === null),
     paidFor(s.kind, "more", t.up, t.upPaid, day === null),
   ].filter((l) => l !== null);
   const rows: [string, string][] = [
-    [live ? "Generated so far" : "Generated", `${about}${num(t.gwh, t.gwh < 10 ? 1 : 0)} GWh`],
+    [
+      `${store ? "Gave back" : "Generated"}${live ? " so far" : ""}`,
+      `${about}${num(t.gwh, t.gwh < 10 ? 1 : 0)} GWh`,
+    ],
   ];
   if (t.gwa !== null) {
     rows.push([
-      "Earned (GWA)",
+      store ? "Sold it at" : "Earned (GWA)",
       `${about}${pounds(t.gwa)} a MWh${avg > 1 ? `, ${num((t.gwa / avg) * 100)}% of the average` : ""}`,
+    ]);
+  }
+  if (t.filledAt !== null) {
+    rows.push([
+      "Filled up at",
+      `${about}${pounds(t.filledAt)} a MWh, with ${num(t.filled, t.filled < 10 ? 1 : 0)} GWh`,
     ]);
   }
   if (t.down >= 0.05) {
     rows.push(["Told to generate less", `${num(t.down, t.down < 10 ? 1 : 0)} GWh`]);
   }
   if (t.up >= 0.05) rows.push(["Asked for more", `${num(t.up, t.up < 10 ? 1 : 0)} GWh`]);
-  if (t.down < 0.05 && t.up < 0.05) rows.push(["Balancing", "Left to get on with it"]);
+  if (t.down < 0.05 && t.up < 0.05) rows.push(["Balancing", "Not asked to change"]);
   return (
     <div
       aria-live={play.running ? "off" : "polite"}
@@ -582,7 +669,7 @@ function Card({
         <span className="text-[15px] text-muted">
           {KIND_NAMES[s.kind]}
           {at !== null && day
-            ? `, ${num(s.mw)} MW ${live && at === day.price.length - 1 ? "now" : `at ${clock(at)}`}`
+            ? `, ${s.mw < 0 ? "filling up at " : ""}${num(Math.abs(s.mw))} MW ${live && at === day.price.length - 1 ? "now" : `at ${clock(at)}`}`
             : ""}
         </span>
       </p>
@@ -601,10 +688,10 @@ function Card({
       ))}
       {day && s.shift && (
         <div className="mt-3">
-          <ShiftChart s={s} day={day} live={live} at={at} onAt={play.pick} />
+          <ShiftChart s={s} day={day} at={at} onAt={play.pick} />
         </div>
       )}
-      {note && <p className="mt-2">{note}</p>}
+      {note && <p className="mt-2 text-[15px]">{note}</p>}
       {s.shift?.about && !planned && (
         <p className="mt-2 text-sm text-muted">
           Some of its meter readings are missing for this day, so this goes by what it planned and
@@ -613,7 +700,8 @@ function Card({
       )}
       {day && s.gwa !== null && (
         <p className="mt-2 text-[15px] text-muted">
-          Over the year it generated {num(s.gwh)} GWh at {pounds(s.gwa)} a MWh
+          Over the year it {store ? "gave back" : "generated"} {num(s.gwh)} GWh at {pounds(s.gwa)} a
+          MWh
           {s.down >= 1 ? `, and was told not to generate ${num(s.down)} more` : ""}.
         </p>
       )}
@@ -626,15 +714,13 @@ function Card({
   );
 }
 
+const gwhOf = (n: number) => `${num(n, n < 10 ? 1 : 0)} GWh`;
+/** £ a MWh it was paid to be moved, or paid itself if it's below nothing. */
+const pricedAt = (gwh: number, paid: number) => (gwh >= 0.05 ? paid / (gwh * 1000) : null);
+
 const LISTS: Record<Show, { name: string; by: (s: Seen) => number; says: (s: Seen) => string }[]> =
   {
-    made: [
-      {
-        name: "Generated the most",
-        by: (s) => s.now.gwh,
-        says: (s) => `${num(s.now.gwh, s.now.gwh < 10 ? 1 : 0)} GWh`,
-      },
-    ],
+    made: [{ name: "Generated the most", by: (s) => s.now.gwh, says: (s) => gwhOf(s.now.gwh) }],
     earned: [
       {
         name: "Earned the most a MWh",
@@ -651,12 +737,12 @@ const LISTS: Record<Show, { name: string; by: (s: Seen) => number; says: (s: See
       {
         name: "Told to generate less",
         by: (s) => s.now.down,
-        says: (s) => `${num(s.now.down, s.now.down < 10 ? 1 : 0)} GWh`,
+        says: (s) => `${gwhOf(s.now.down)} at ${pounds(pricedAt(s.now.down, s.now.downPaid) ?? 0)}`,
       },
       {
         name: "Asked for more",
         by: (s) => s.now.up,
-        says: (s) => `${num(s.now.up, s.now.up < 10 ? 1 : 0)} GWh`,
+        says: (s) => `${gwhOf(s.now.up)} at ${pounds(pricedAt(s.now.up, s.now.upPaid) ?? 0)}`,
       },
     ],
   };
@@ -665,7 +751,18 @@ const LISTS: Record<Show, { name: string; by: (s: Seen) => number; says: (s: See
 const counts = (s: Seen, show: Show, day: boolean) =>
   show !== "earned" || (s.now.gwa !== null && s.now.gwh >= (day ? 0.3 : 30));
 
-const COLUMNS = ["Output, GWh", "GWA", "Told less, GWh", "Told more, GWh"];
+const COLUMNS = [
+  "Output, GWh",
+  "GWA",
+  "Told less, GWh",
+  "Price of less",
+  "Told more, GWh",
+  "Price of more",
+];
+const priced = (gwh: number, paid: number) => {
+  const at = pricedAt(gwh, paid);
+  return at === null ? "" : pounds(at);
+};
 function Table({ seen, by }: { seen: Seen[]; by: (s: Seen) => number }) {
   const [open, setOpen] = useState(false);
   return (
@@ -709,7 +806,9 @@ function Table({ seen, by }: { seen: Seen[]; by: (s: Seen) => number }) {
                       num(s.now.gwh, 1),
                       s.now.gwa === null ? "" : pounds(s.now.gwa),
                       num(s.now.down, 1),
+                      priced(s.now.down, s.now.downPaid),
                       num(s.now.up, 1),
+                      priced(s.now.up, s.now.upPaid),
                     ].map((v, i) => (
                       <td key={COLUMNS[i]} className="px-2 py-1.5 text-right">
                         {v}
@@ -742,7 +841,7 @@ function Lists({
     <div className={cn("grid gap-4", LISTS[show].length > 1 && "sm:grid-cols-2")}>
       {LISTS[show].map(({ name, by, says }) => (
         <div key={name}>
-          <h4 className="font-bold">{name}</h4>
+          <h2 className="font-bold">{name}</h2>
           <ol className="mt-1">
             {seen
               .filter((s) => counts(s, show, day) && (show === "earned" || by(s) >= 0.05))
@@ -776,40 +875,41 @@ function Lists({
   );
 }
 
+/** What's on the map, in a line or two. */
+const explained = (show: Show, at: number | null, avg: number, over: string) => {
+  if (show === "made") {
+    return `The bigger the circle, the more it ${at === null ? "generated" : "was generating"}. A hollow one’s filling up.`;
+  }
+  if (show === "earned") {
+    return `The GWA is the average price each station got ${over}, counting each half hour by how much it generated in it. They all get the same price at the same time, so what sets them apart is when they generate. The average was ${pounds(avg)}.`;
+  }
+  return "Who the National Energy System Operator told to turn down, and who it asked to generate more, often because the wires in between were full. Each station names its own price for it, so they’re all different. A minus is what the station paid back.";
+};
+
 /** Every big power station, on the day or over the year, and what each was up to. */
 export function StationMap({
   days,
   day,
   live,
   play,
+  looking,
 }: {
   days: Day[];
   day: Priced | null;
   live?: Live;
   play: Playing;
+  looking: Looking;
 }) {
   const slider = useId();
   const find = useId();
   const { data: stations, isError: lost } = useStations();
   const { data: week, isError: missing } = useStationDays(day && !live ? day.date : null);
   const [show, setShow] = useState<Show>("made");
-  const [place, setPlace] = useState<Place>("all");
   const [off, setOff] = useState<Set<Group>>(new Set());
   const [chosen, setChosen] = useState<number | null>(null);
-  const at = day ? play.at : null;
   const found = day && week?.find((d) => d.date === day.date);
   const all = live ? live.all : found?.all;
   const planned = live !== undefined || (found ? "planned" in found : false);
-  const some = useMemo(
-    () => (stations ? days.filter((d) => d.date <= stations.to) : days),
-    [days, stations],
-  );
-  const avg = useMemo(() => (day ? average(day) : averageOver(some)), [day, some]);
-  const seen = useMemo(
-    () =>
-      stations && (!day || all) ? look(stations.all, day, all ?? null, at, some.length * 24) : [],
-    [stations, day, all, at, some.length],
-  );
   if (lost || missing || (day && week && !found)) {
     return (
       <div className="rounded-xl bg-soft px-4 py-3">
@@ -832,144 +932,157 @@ export function StationMap({
       </p>
     );
   }
+  // In any one half hour there's only the one price, so what was earned is only ever over them all
+  const timed = day !== null && show !== "earned";
+  const at = timed ? play.at : null;
+  const some = days.filter((d) => d.date <= stations.to);
+  const avg = day ? average(day) : averageOver(some);
+  const seen = look(stations.all, day, all ?? null, at, some.length * 24);
   const shown = show === "made" ? seen.filter((s) => !off.has(groupOf(s.kind))) : seen;
   const lead = shown
     .filter((s) => counts(s, show, day !== null))
     .toSorted((a, b) => LISTS[show][0].by(b) - LISTS[show][0].by(a))[0];
-  // Gail goes first, where there's a choice
-  const gail =
+  // A wind farm goes first, where there's a choice
+  const windy =
     show === "made"
       ? shown
           .filter((s) => s.kind === "wind" && s.now.gwh > 0)
           .toSorted((a, b) => b.now.gwh - a.now.gwh)[0]
       : null;
-  const picked = shown.find((s) => s.id === chosen) ?? gail ?? lead;
+  const picked = shown.find((s) => s.id === chosen) ?? windy ?? lead;
+  /** Picked by name, so it might not be in view */
+  const goTo = (id: number) => {
+    setChosen(id);
+    const s = shown.find((x) => x.id === id);
+    if (s) looking.glide((v) => showing(v, s));
+  };
   return (
-    <div className="flex flex-col gap-3">
-      <Pick
-        label="What the map shows"
-        options={Object.keys(SHOWS) as Show[]}
-        names={SHOWS}
-        value={show}
-        onChange={setShow}
-      />
-      <p className="text-[15px]">
-        {show === "made"
-          ? `The bigger the circle, the more it ${at === null ? "generated" : "was generating"}.`
-          : show === "earned"
-            ? `What each station’s MWh earned at the market index price, against the average of ${pounds(avg)}. The bigger the circle, the more it generated.`
-            : "The balancing mechanism: who the National Energy System Operator told to turn down, and who it asked to generate more. Often it’s because the wires in between are full."}
-      </p>
-      <Key
-        show={show}
-        off={off}
-        onOff={(g) => {
-          const next = new Set(off);
-          if (!next.delete(g)) next.add(g);
-          setOff(next);
-        }}
-      />
-      {planned && (
-        <p className="rounded-xl bg-soft px-4 py-3 text-[15px]">
-          <strong>Near enough, not exact.</strong> Every station has to say what it’s about to
-          generate. This is that, plus what the grid’s told it to change. The meters take about a
-          week to be read{live ? "" : ", and then they’ll be used instead"}.
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-3">
+        <Pick
+          label="What the map shows"
+          options={Object.keys(SHOWS) as Show[]}
+          names={SHOWS}
+          value={show}
+          onChange={setShow}
+        />
+        <p className="max-w-[75ch] text-[15px]">
+          {explained(show, at, avg, live ? "so far today" : day ? "over the day" : "over the year")}
         </p>
-      )}
-      {day && (
-        <div className="flex items-center gap-2">
-          <Quiet
-            aria-label={play.running ? "Stop" : "Play the day on the map"}
-            className="w-11 shrink-0 px-0"
-            onClick={play.toggle}
-          >
-            {play.running ? (
-              <Pause className="size-4" aria-hidden />
-            ) : (
-              <Play className="size-4" aria-hidden />
-            )}
-          </Quiet>
-          <label htmlFor={slider} className="sr-only">
-            Time of day
-          </label>
-          <input
-            id={slider}
-            type="range"
-            min={-1}
-            max={day.price.length - 1}
-            value={at ?? -1}
-            aria-valuetext={at === null ? (live ? "Today so far" : "The whole day") : clock(at)}
-            onChange={(e) => play.pick(Number(e.target.value) < 0 ? null : Number(e.target.value))}
-            className="h-11 min-w-0 flex-1 accent-chart"
+      </div>
+      <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,460px)_minmax(0,1fr)] lg:gap-8">
+        <div className="mx-auto flex w-full max-w-[460px] flex-col gap-3">
+          {timed && (
+            <div className="flex items-center gap-2">
+              <Quiet
+                aria-label={play.running ? "Stop" : "Play the day on the map"}
+                className="w-11 shrink-0 px-0"
+                onClick={play.toggle}
+              >
+                {play.running ? (
+                  <Pause className="size-4" aria-hidden />
+                ) : (
+                  <Play className="size-4" aria-hidden />
+                )}
+              </Quiet>
+              <label htmlFor={slider} className="sr-only">
+                Time of day
+              </label>
+              <input
+                id={slider}
+                type="range"
+                min={-1}
+                max={day.price.length - 1}
+                value={at ?? -1}
+                aria-valuetext={at === null ? (live ? "Today so far" : "The whole day") : clock(at)}
+                onChange={(e) =>
+                  play.pick(Number(e.target.value) < 0 ? null : Number(e.target.value))
+                }
+                className="h-11 min-w-0 flex-1 accent-chart"
+              />
+              <output
+                htmlFor={slider}
+                className="w-20 text-right text-[15px] font-semibold tabular-nums"
+              >
+                {at === null
+                  ? live
+                    ? "So far"
+                    : "All day"
+                  : live && at === day.price.length - 1
+                    ? "Now"
+                    : clock(at)}
+              </output>
+            </div>
+          )}
+          <Drawing
+            seen={shown}
+            show={show}
+            avg={avg}
+            looking={looking}
+            picked={picked?.id ?? null}
+            onPick={setChosen}
+            label={`Map of ${shown.length} power stations${day ? ` on ${dayName(day.date)}` : " over the year"}. The lists say the same.`}
           />
-          <output
-            htmlFor={slider}
-            className="w-20 text-right text-[15px] font-semibold tabular-nums"
-          >
-            {at === null
-              ? live
-                ? "So far"
-                : "All day"
-              : live && at === day.price.length - 1
-                ? "Now"
-                : clock(at)}
-          </output>
+          <p className="text-sm text-muted">
+            Pinch to zoom, or hold Ctrl and scroll. Drag to move about.
+          </p>
+          <Key
+            show={show}
+            off={off}
+            onOff={(g) => {
+              const next = new Set(off);
+              if (!next.delete(g)) next.add(g);
+              setOff(next);
+            }}
+          />
+          {planned && (
+            <p className="rounded-xl bg-soft px-4 py-3 text-[15px]">
+              <strong>Near enough, not exact.</strong> Every station has to say what it’s about to
+              generate. This is that, plus what the grid’s told it to change. The meters take about
+              a week to be read{live ? "" : ", and then they’ll be used instead"}.
+            </p>
+          )}
         </div>
-      )}
-      <div className="mx-auto w-full max-w-[460px]">
-        <Drawing
-          seen={shown}
-          show={show}
-          avg={avg}
-          place={place}
-          picked={picked?.id ?? null}
-          onPick={setChosen}
-          label={`Map of ${shown.length} power stations${day ? ` on ${dayName(day.date)}` : " over the year"}. The lists below say the same.`}
-        />
+        <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex items-center gap-2">
+            <label htmlFor={find} className="shrink-0 font-semibold">
+              Find one
+            </label>
+            <select
+              id={find}
+              value={picked?.id ?? ""}
+              onChange={(e) => goTo(Number(e.target.value))}
+              className="min-h-11 min-w-0 flex-1 rounded-lg border border-edge bg-card px-3 text-base"
+            >
+              {shown
+                .toSorted((a, b) => a.name.localeCompare(b.name))
+                .map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name}
+                  </option>
+                ))}
+            </select>
+          </div>
+          {picked && (
+            <Card
+              s={picked}
+              day={day}
+              live={live !== undefined}
+              planned={planned}
+              avg={avg}
+              at={at}
+              play={play}
+            />
+          )}
+          <Lists
+            seen={shown}
+            show={show}
+            picked={picked?.id ?? null}
+            onPick={goTo}
+            day={day !== null}
+          />
+        </div>
       </div>
-      <Pick
-        label="Where to look"
-        options={Object.keys(PLACES) as Place[]}
-        names={PLACES}
-        value={place}
-        onChange={setPlace}
-      />
-      <div className="flex items-center gap-2">
-        <label htmlFor={find} className="shrink-0 font-semibold">
-          Find one
-        </label>
-        <select
-          id={find}
-          value={picked?.id ?? ""}
-          onChange={(e) => setChosen(Number(e.target.value))}
-          className="min-h-11 min-w-0 flex-1 rounded-lg border border-edge bg-card px-3 text-base"
-        >
-          {[...shown]
-            .toSorted((a, b) => a.name.localeCompare(b.name))
-            .map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.name}
-              </option>
-            ))}
-        </select>
-      </div>
-      {picked && (
-        <Card
-          s={picked}
-          day={day}
-          live={live !== undefined}
-          planned={planned}
-          avg={avg}
-          play={play}
-        />
-      )}
-      <Lists
-        seen={shown}
-        show={show}
-        picked={picked?.id ?? null}
-        onPick={setChosen}
-        day={day !== null}
-      />
       <Table seen={shown} by={LISTS[show][0].by} />
       <p className="text-sm text-muted">
         These are the stations that sell straight into the national market. Rooftop solar and most

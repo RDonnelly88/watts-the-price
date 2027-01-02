@@ -1,17 +1,14 @@
-import { readFileSync } from "node:fs";
-
 import { expect, test, type Page } from "@playwright/test";
 
-import type { Day } from "../lib/day";
 import { weeks } from "../lib/week";
+import { days } from "./days";
 
-const days = JSON.parse(readFileSync("public/days/days.json", "utf8")) as Day[];
 const [first, second] = weeks(days).map((start) => days[start].date);
 
 async function playWeek(page: Page) {
   for (let night = 1; night <= 7; night++) {
     await expect(page.getByText(`Night ${night} of 7`)).toBeVisible();
-    await page.getByRole("button", { name: "Lock it in and go to bed" }).click();
+    await page.getByRole("button", { name: "Lock it in" }).click();
   }
   await expect(page.getByText("Week done")).toBeVisible();
 }
@@ -22,7 +19,7 @@ test("a week sent to somebody else is theirs to beat, and then the two are side 
   browser,
 }) => {
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-  await page.goto("/");
+  await page.goto("/week");
   await page.getByRole("button", { name: "Any old week" }).click();
   await playWeek(page);
   await expect(page.getByRole("region", { name: "Head to head" })).toHaveCount(0);
@@ -45,12 +42,12 @@ test("a week sent to somebody else is theirs to beat, and then the two are side 
 });
 
 test("one that turns up in the middle of a week asks before giving it up", async ({ page }) => {
-  await page.goto(`/?week=${first}&beat=300`);
+  await page.goto(`/week?week=${first}&beat=300`);
   await page.getByRole("button", { name: "Take it on" }).click();
-  await page.getByRole("button", { name: "Lock it in and go to bed" }).click();
+  await page.getByRole("button", { name: "Lock it in" }).click();
   await expect(page.getByText("Night 2 of 7")).toBeVisible();
 
-  await page.goto(`/?week=${second}&beat=400`);
+  await page.goto(`/week?week=${second}&beat=400`);
   await expect(page.getByText("You’re part way through a week.")).toBeVisible();
   await page.getByRole("button", { name: "Keep my own week" }).click();
   await expect(page.getByText("Night 2 of 7")).toBeVisible();
@@ -62,7 +59,15 @@ test("one that turns up in the middle of a week asks before giving it up", async
 });
 
 test("one for a week that’s no longer kept says so", async ({ page }) => {
-  await page.goto("/?week=2020-01-01&beat=300");
+  await page.goto("/week?week=2020-01-01&beat=300");
   await expect(page.getByText("That week’s blown away.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Any old week" })).toBeVisible();
+});
+
+test("one sent when the week was at the front page’s address still gets there", async ({
+  page,
+}) => {
+  await page.goto(`/?week=${first}&beat=300`);
+  await expect(page.getByRole("heading", { level: 1, name: "300 to beat" })).toBeVisible();
+  await expect(page).toHaveURL(/\/week\?/);
 });

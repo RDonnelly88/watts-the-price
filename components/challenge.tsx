@@ -2,35 +2,23 @@
 
 import { Check, Swords } from "lucide-react";
 import { motion } from "motion/react";
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 
 import { Go, Quiet } from "@/components/ui";
+import { useShare } from "@/hooks/use-share";
 import { shareChallenge, weekFrom, type Challenge } from "@/lib/challenge";
 import { SETTLE } from "@/lib/motion";
-import { SITE } from "@/lib/site";
+import { ALONE, SITE } from "@/lib/site";
 import { MOST } from "@/lib/week";
 
-/** Hands a finished week to somebody else: a phone's own share sheet, or the clipboard where there isn't one. */
+/** Hands a finished week to somebody else. */
 export function ChallengeButton({ from, beat }: Challenge) {
-  const [copied, setCopied] = useState(false);
-  const share = async () => {
-    // As one file it's on somebody else's page, which a link can't get back to
-    const site = process.env.NEXT_PUBLIC_ONE_FILE === "yes" ? SITE : window.location.origin;
-    const text = shareChallenge({ from, beat }, site);
-    try {
-      if (navigator.share && window.matchMedia("(pointer: coarse)").matches) {
-        await navigator.share({ text });
-      } else {
-        await navigator.clipboard.writeText(text);
-        setCopied(true);
-      }
-    } catch {
-      // Closing the share sheet isn't a mistake
-    }
-  };
+  const { copied, share } = useShare();
+  // As one file it's on somebody else's page, which a link can't get back to
+  const send = () => share(shareChallenge({ from, beat }, ALONE ? SITE : window.location.origin));
   return (
     <>
-      <Quiet onClick={share}>
+      <Quiet onClick={send}>
         {copied ? (
           <Check className="size-5" aria-hidden />
         ) : (

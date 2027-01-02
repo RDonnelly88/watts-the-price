@@ -2,35 +2,34 @@ import { readFileSync } from "node:fs";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import {
-  bernieSays,
-  blowOf,
-  celiaSays,
-  gailSays,
-  gridSays,
-  headline,
-  islaSays,
-  nowSays,
-  raySays,
-  standfirst,
-  why,
-} from "@/lib/cast";
+import { CAST, amount, blowOf, doing } from "@/lib/cast";
 import { BRITAIN, MAP } from "@/lib/coast";
 import {
   MADE,
   average,
   averageOver,
-  batteryDay,
   earned,
   earnedOver,
+  flowsIn,
+  flowsOver,
   forecastGwh,
   gwh,
   weekday,
+  withStores,
   type Day,
   type Made,
 } from "@/lib/day";
-import { fetchUnits, inStations, toldIn } from "@/lib/elexon";
-import { KIND_NAMES, dayTotals, fileOf, type StationDay, type Stations } from "@/lib/station";
+import { fetchForecast, fetchUnits, inStations, toldIn } from "@/lib/elexon";
+import {
+  KIND_NAMES,
+  dayTotals,
+  fileOf,
+  isStore,
+  storesIn,
+  type StationDay,
+  type Stations,
+} from "@/lib/station";
+import { clues, gridSays, headline, standfirst, why, yearSays } from "@/lib/story";
 import {
   KINDS,
   ROUNDS,
@@ -86,6 +85,12 @@ describe("the days", () => {
         expect(Number.isFinite(n), d.date).toBe(true);
       }
       expect(Math.min(...d.made.wind, ...d.made.nuclear), d.date).toBeGreaterThan(0);
+      for (const m of ["pumped", "battery"] as const) {
+        expect(d.gave[m], `${m} on ${d.date}`).toHaveLength(halves);
+        for (const [i, gw] of d.gave[m].entries()) {
+          expect(gw, `${m} on ${d.date}`).toBeGreaterThanOrEqual(Math.max(0, d.made[m][i]));
+        }
+      }
     }
   });
 
@@ -100,12 +105,72 @@ describe("the days", () => {
     expect(earned(flat, "solar")).toBe(30);
   });
 
-  it("have a battery that fills before it empties", () => {
+  it("never have a generator running backwards, and only what goes both ways does", () => {
     for (const d of days) {
-      const b = batteryDay(d);
-      expect(b.empty, d.date).toBeGreaterThanOrEqual(b.fill + 4);
-      expect(b.made).toBeCloseTo(b.sold - b.bought);
+      for (const m of ["wind", "solar", "nuclear", "gas", "other"] as const) {
+        expect(Math.min(...d.made[m]), `${m} on ${d.date}`).toBeGreaterThanOrEqual(0);
+      }
     }
+  });
+
+  it("split into what came in and what went out, a day at a time or over a run of them", () => {
+    const day = {
+      made: { ...days[0].made, abroad: [4, -2], battery: [-1, 1] },
+      // Some gave half a GW while the others were taking one and a half
+      gave: { pumped: [0, 0], battery: [0.5, 1] },
+    };
+    const { from, to } = flowsIn(day);
+    expect([from.abroad, to.abroad]).toEqual([
+      [4, 0],
+      [0, 2],
+    ]);
+    expect([from.battery, to.battery]).toEqual([
+      [0.5, 1],
+      [1.5, 0],
+    ]);
+    const over = flowsOver([day]);
+    expect([over.from.battery, over.to.battery]).toEqual([[0.75], [0.75]]);
+    expect(gwh(day, "battery")).toBe(0.75);
+  });
+});
+
+describe("batteries and pumped hydro", () => {
+  it("come out of the rest, which has the pumping taken off it already but not the charging", () => {
+    const other = { ...days[0].made, other: [5, 5, 5] };
+    const net = { pumped: [1, -2, 0], battery: [0.5, 0, -1] };
+    const gave = { pumped: [1, 0, 0], battery: [0.5, 0, 0.25] };
+    const { made } = withStores(other, { net, gave });
+    expect(made.other).toEqual([3.5, 7, 4.75]);
+    expect([made.pumped, made.battery]).toEqual([net.pumped, net.battery]);
+  });
+
+  it("are added up from the stations, and nothing else is", () => {
+    const shifts = { 1: { mw: [500, -250] }, 2: { mw: [20, -30] }, 3: { mw: [900, 900] }, 4: {} };
+    const kinds = ["battery", "battery", "gas", "pumped", "battery"] as const;
+    const all = { ...shifts, 5: { mw: [-100, 40] } };
+    expect(
+      storesIn(
+        all,
+        kinds.map((kind, i) => ({ id: i + 1, kind })),
+        2,
+      ),
+    ).toEqual({
+      net: { pumped: [0, 0], battery: [0.42, -0.24] },
+      gave: { pumped: [0, 0], battery: [0.52, 0.04] },
+    });
+  });
+
+  it("keep what they sold apart from what they bought", () => {
+    const t = dayTotals(
+      { mw: [-100, -100, 200, 0] },
+      { date: "2026-12-21", price: [40, 60, 150, 90] },
+    );
+    expect([t.gwh, t.gwa, t.filled, t.filledAt]).toEqual([0.1, 150, 0.1, 50]);
+    expect(dayTotals(undefined, { date: "2026-12-21", price: [1] })).toMatchObject({
+      gwh: 0,
+      gwa: null,
+      filledAt: null,
+    });
   });
 });
 
@@ -184,25 +249,29 @@ describe("a week", () => {
   });
 });
 
-it("everyone's always got something sensible to say", () => {
+const SENSIBLE = /NaN|undefined|Infinity|['"—]|about \*\*−/;
+it("there's something sensible to say about every day", () => {
   for (let i = 7; i < days.length; i++) {
     const [y, d] = [days[i - 1], days[i]];
-    const said = [
-      ...gailSays(d),
-      ...raySays(d),
-      ...celiaSays(d),
-      ...bernieSays(d),
+    for (const s of [
       ...gridSays(d),
-      headline(d),
+      headline(d, averageOver(days)),
       standfirst(d),
       why(y, d),
-      ...islaSays(days.slice(i - 7, i), d),
-    ];
-    for (const s of said) {
-      expect(s, d.date).not.toMatch(/NaN|undefined|Infinity|['"—]|about \*\*−/);
+      ...clues(days.slice(i - 7, i), d),
+    ]) {
+      expect(s, d.date).not.toMatch(SENSIBLE);
       expect(s.length).toBeGreaterThan(5);
     }
   }
+  for (const s of yearSays(days)) expect(s).not.toMatch(SENSIBLE);
+});
+
+it("a day's called cheap or dear by what's usual, not by a fixed price", () => {
+  const usual = average(days[0]);
+  expect(headline(days[0], usual)).toContain("about the usual price");
+  expect(headline(days[0], usual * 2)).toContain("cheaper than usual");
+  expect(headline(days[0], usual / 2)).toContain("dearer than usual");
 });
 
 describe("the map", () => {
@@ -259,6 +328,16 @@ describe("the map", () => {
     }
   });
 
+  it("has nothing running backwards that isn’t a battery or pumped hydro", () => {
+    for (const s of stations.filter((one) => !isStore(one.kind))) {
+      for (const d of seen) {
+        const least = Math.min(0, ...(on(d.date)?.all[s.id]?.mw ?? []));
+        expect(least, `${s.name} on ${d.date}`).toBe(0);
+      }
+      expect(s.filled ?? 0, s.name).toBe(0);
+    }
+  });
+
   it("agrees with the country’s wind, less what isn’t metered on its own", () => {
     const wind = new Set(stations.filter((s) => s.kind === "wind").map((s) => String(s.id)));
     for (const d of seen.filter((s) => on(s.date))) {
@@ -272,28 +351,46 @@ describe("the map", () => {
   });
 });
 
-describe("right now", () => {
-  it("gives everyone something to say, whatever it’s doing", () => {
-    for (const wind of [0.3, 7, 12, 20]) {
-      for (const part of [0, 0.2, 0.6]) {
-        for (const sun of [0, 0.2, 0.9]) {
-          for (const battery of [0, 900]) {
-            for (const who of ["gail", "ray", "celia", "bernie"] as const) {
-              for (const s of nowSays(who, {
-                at: `2027-01-01T0${Math.round(part * 9)}:00Z`,
-                wind,
-                gas: part * 30,
-                blow: blowOf(wind * 24),
-                sun,
-                gasPart: part,
-                battery,
-              })) {
-                expect(s).not.toMatch(/NaN|undefined|['"—]/);
-              }
-            }
-          }
+describe("the picture", () => {
+  /** One half hour with this much from each, GW */
+  const half = (gw: Partial<Record<Made, number>>) => ({
+    made: Object.fromEntries(MADE.map((m) => [m, [gw[m] ?? 0]])) as Day["made"],
+  });
+
+  it("shows which way the power's going", () => {
+    expect(doing(half({ gas: 5, battery: 1, abroad: 3 }), 0)).toMatchObject({
+      battery: "emptying",
+      abroad: "in",
+    });
+    expect(doing(half({ gas: 5, battery: -1, abroad: -3 }), 0)).toMatchObject({
+      battery: "filling",
+      abroad: "out",
+    });
+    expect(doing(half({ gas: 5, battery: 0.02, abroad: -0.05 }), 0)).toMatchObject({
+      battery: "resting",
+      abroad: "still",
+    });
+  });
+
+  it("gets dark when there's no sun, and never at all over a whole day", () => {
+    expect(doing(half({ wind: 9 }), 0)).toMatchObject({ sun: "set", light: 0 });
+    expect(doing(half({ wind: 9, solar: 12 }), 0)).toMatchObject({ sun: "big", light: 1 });
+    expect(doing(half({ wind: 9 }), null).light).toBe(1);
+  });
+
+  it("blows harder the more wind there is", () => {
+    expect([1, 6, 10, 20].map(blowOf)).toEqual(["calm", "light", "breezy", "gale"]);
+  });
+
+  it("has a real amount under everybody, every day", () => {
+    for (const d of days) {
+      for (const who of CAST) {
+        for (const at of [null, 0, d.price.length - 1]) {
+          expect(Number.isFinite(amount(d, who, at).n), `${who} on ${d.date}`).toBe(true);
         }
       }
+      expect(doing(d, 0).gas).toBeGreaterThanOrEqual(0);
+      expect(doing(d, 0).gas).toBeLessThanOrEqual(1);
     }
   });
 });
@@ -303,7 +400,11 @@ describe("what a station generated", () => {
   const date = "2026-12-21";
   const at = (i: number) => new Date(Date.parse(`${date}T00:00Z`) + i * 1_800_000).toISOString();
   /** Everyone plans 400 MW all day, and the grid takes 100 MW off the first one in the first half hour */
-  const elexon = (meters: Record<string, (i: number) => number>, run = "II") =>
+  const elexon = (
+    meters: Record<string, (i: number) => number>,
+    run = "II",
+    able: Record<string, (i: number) => number> = {},
+  ) =>
     vi.stubGlobal("fetch", (url: string) => {
       const units = [...url.matchAll(/bmUnit=([^&]+)/g)].map((m) => m[1]);
       const each = (row: (unit: string, i: number) => object) =>
@@ -318,6 +419,20 @@ describe("what a station generated", () => {
       if (url.includes("/PN/")) {
         return Response.json(
           each((_, i) => ({ timeFrom: at(i), timeTo: at(i + 1), levelFrom: 400, levelTo: 400 })),
+        );
+      }
+      if (url.includes("/MELS/")) {
+        return Response.json(
+          each((unit, i) => {
+            const most = able[unit]?.(i) ?? 400;
+            return {
+              timeFrom: at(i),
+              timeTo: at(i + 1),
+              levelFrom: most,
+              levelTo: most,
+              notificationTime: at(0),
+            };
+          }),
         );
       }
       if (url.includes("/B1610/")) {
@@ -345,6 +460,18 @@ describe("what a station generated", () => {
     expect(a.about).toBe(true);
     expect(a.mw?.slice(0, 2)).toEqual([300, 400]);
     await expect(fetchUnits(date, ["T_A-1"], true)).rejects.toThrow("Nothing metered yet");
+  });
+
+  it("is no more than it says it could give, whatever it planned", async () => {
+    elexon({}, "II", { "T_BROKE-1": (i) => (i < 20 ? 400 : 0) });
+    const { "T_BROKE-1": broke } = await fetchUnits(date, ["T_BROKE-1"], false);
+    expect(broke.mw).toEqual(halves.map((i) => (i < 20 ? 400 : 0)));
+  });
+
+  it("believes a meter that reads nothing for one that had broken down", async () => {
+    elexon({ "T_BROKE-1": () => 0 }, "II", { "T_BROKE-1": () => 0 });
+    const { "T_BROKE-1": broke } = await fetchUnits(date, ["T_BROKE-1"], true);
+    expect([total(broke?.mw), broke?.about]).toEqual([0, undefined]);
   });
 
   it("is what the meters say, unless they weren’t read or are back to front", async () => {
@@ -381,12 +508,53 @@ describe("what a station generated", () => {
         "T_A-2": { mw: [50, -5], about: true },
       },
       [
-        { id: 7, units: ["T_A-1", "T_A-2"] },
-        { id: 8, units: ["T_B-1"] },
+        { id: 7, kind: "gas", units: ["T_A-1", "T_A-2"] },
+        { id: 8, kind: "gas", units: ["T_B-1"] },
       ],
       2,
     );
     expect(all).toEqual({ 7: { mw: [150, 0], down: [10, 0], paid: [500, 0], about: true } });
+  });
+
+  it("does count what a battery uses to fill up", () => {
+    const units = { "E_A-1": { mw: [-50, 40] }, "E_A-2": { mw: [-10, 0] } };
+    const listed = [{ id: 7, kind: "battery" as const, units: ["E_A-1", "E_A-2"] }];
+    expect(inStations(units, listed, 2)).toEqual({ 7: { mw: [-60, 40] } });
+  });
+});
+
+describe("tomorrow's forecast", () => {
+  const now = new Date("2026-12-31T10:00Z");
+  /** What's published at each time: GW for so many hours from midnight */
+  const forecasts = (all: { published: string; gw: number; hours: number }[]) =>
+    vi.stubGlobal("fetch", () =>
+      Response.json({
+        data: all.flatMap(({ published, gw, hours }) =>
+          Array.from({ length: hours }, (_, i) => ({
+            publishTime: published,
+            startTime: new Date(Date.parse("2027-01-01T00:00Z") + i * 3_600_000).toISOString(),
+            generation: gw * 1000,
+          })),
+        ),
+      }),
+    );
+  afterEach(() => void vi.unstubAllGlobals());
+
+  it("is the newest one there is", async () => {
+    forecasts([
+      { published: "2026-12-31T05:30:00Z", gw: 9, hours: 24 },
+      { published: "2026-12-31T08:30:00Z", gw: 12, hours: 24 },
+    ]);
+    const next = await fetchForecast("2027-01-01", now);
+    expect(next.published).toBe("2026-12-31T08:30:00Z");
+    expect(forecastGwh(next)).toBe(12 * 24);
+  });
+
+  it("can be missing its last couple of hours, but not half the day", async () => {
+    forecasts([{ published: "2026-12-31T08:30:00Z", gw: 12, hours: 22 }]);
+    expect((await fetchForecast("2027-01-01", now)).forecast).toHaveLength(24);
+    forecasts([{ published: "2026-12-31T08:30:00Z", gw: 12, hours: 12 }]);
+    await expect(fetchForecast("2027-01-01", now)).rejects.toThrow("No forecast");
   });
 });
 

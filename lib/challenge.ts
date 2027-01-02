@@ -23,7 +23,7 @@ export const shareChallenge = ({ from, beat }: Challenge, site: string) =>
   [
     `${NAME}, ${weekFrom(from)}: ${beat} out of ${MOST}`,
     "Beat my score.",
-    `${site}/?week=${from}&beat=${beat}`,
+    `${site}/week?week=${from}&beat=${beat}`,
   ].join("\n");
 
 /** Only the past year's kept, so a week can be gone by the time somebody follows a link to it. */

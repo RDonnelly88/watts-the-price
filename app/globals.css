@@ -25,9 +25,11 @@
   --source-wind: #00897b;
   --source-solar: #c98f00;
   --source-nuclear: #7c5bd6;
-  --source-other: #d0578f;
+  --source-other: #7d8b8e;
   --source-gas: #b5651d;
   --source-abroad: #2f74c8;
+  --source-pumped: #8a3f78;
+  --source-battery: #e0559a;
   /* The map of them all. Low to high, with the average in the middle */
   --map-sea: #a9dbe3;
   --map-land: #e9f3dc;
@@ -60,9 +62,11 @@
     --source-wind: #17a398;
     --source-solar: #c98f00;
     --source-nuclear: #9a7cf0;
-    --source-other: #d8619a;
+    --source-other: #8d9da0;
     --source-gas: #c8702a;
     --source-abroad: #4a8fe0;
+    --source-pumped: #a34fa0;
+    --source-battery: #ee6aa0;
     --map-sea: #0a2c3a;
     --map-land: #1f5550;
     --map-shore: #4d8f82;
@@ -94,9 +98,11 @@
   --source-wind: #17a398;
   --source-solar: #c98f00;
   --source-nuclear: #9a7cf0;
-  --source-other: #d8619a;
+  --source-other: #8d9da0;
   --source-gas: #c8702a;
   --source-abroad: #4a8fe0;
+  --source-pumped: #a34fa0;
+  --source-battery: #ee6aa0;
   --map-sea: #0a2c3a;
   --map-land: #1f5550;
   --map-shore: #4d8f82;
@@ -194,8 +200,45 @@ body {
   .gust {
     animation: gust 2s linear infinite;
   }
+  .flow {
+    animation: flow 0.9s linear infinite;
+  }
+  .stream {
+    animation: stream 1.3s ease-in-out infinite;
+  }
+  .blink {
+    animation: blink 1.3s steps(1) infinite;
+  }
 }
-/* Someone at a keyboard */
+/* One dash and one gap, so it never jumps */
+@keyframes flow {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 14;
+  }
+}
+@keyframes stream {
+  from {
+    transform: translateX(6px);
+    opacity: 0.55;
+  }
+  60% {
+    transform: translateX(-4px);
+    opacity: 1;
+  }
+  to {
+    transform: translateX(6px);
+    opacity: 0.55;
+  }
+}
+@keyframes blink {
+  50% {
+    opacity: 0.15;
+  }
+}
+/* A boat at anchor */
 @keyframes bob {
   50% {
     translate: 0 -1.2px;

@@ -7,7 +7,7 @@ import { chooseTheme } from "@/lib/preferences";
 export function SiteFooter() {
   const other = useTheme() === "dark" ? "light" : "dark";
   return (
-    <footer className="mx-auto w-full max-w-[720px] px-4 pt-6 pb-8 text-sm sm:pt-0">
+    <footer className="mx-auto w-full max-w-[1080px] px-4 pb-24 text-sm sm:pb-8">
       <Credits />
       <button
         type="button"

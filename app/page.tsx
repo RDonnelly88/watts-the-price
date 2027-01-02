@@ -1,3 +1,3 @@
-import { GridGame } from "@/components/game";
+import { Daily } from "@/components/daily";
 
-export default GridGame;
+export default Daily;

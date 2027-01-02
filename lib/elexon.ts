@@ -1,5 +1,5 @@
-import type { Day } from "./day";
-import type { Live, Shift } from "./station";
+import { withStores, type Fetched, type Forecast } from "./day";
+import { isStore, storesIn, type Listed, type Live, type Shift } from "./station";
 
 /*
  * A day from Elexon's public data. No key's needed, and it has to be credited:
@@ -27,7 +27,16 @@ async function rows(path: string, tries = 4): Promise<Row[]> {
 const shift = (date: string, by: number) =>
   new Date(Date.parse(`${date}T00:00Z`) + by * 86_400_000).toISOString().slice(0, 10);
 const round = (n: number, places: number) => Number(n.toFixed(places));
+const HALF = 1_800_000;
+const iso = (t: number) => `${new Date(t).toISOString().slice(0, 16)}Z`;
 const isAbroad = (fuel: string) => fuel.startsWith("INT");
+const wind = (fuel: string) => fuel === "WIND";
+const gas = (fuel: string) => fuel === "CCGT" || fuel === "OCGT";
+const isOther = (fuel: string) =>
+  !wind(fuel) && !gas(fuel) && fuel !== "NUCLEAR" && !isAbroad(fuel);
+/** Everything there was but solar, which Elexon's mix leaves out */
+const withoutSolar = (here: number[], abroad: number[]) =>
+  here.map((gw, i) => gw + Math.max(0, abroad[i]));
 
 /** The odd half hour's never published. Short gaps are drawn straight across, and a day with a long one's no use. */
 function filled(all: (number | null)[], what: string, whole: boolean): number[] {
@@ -43,23 +52,84 @@ function filled(all: (number | null)[], what: string, whole: boolean): number[] 
   });
 }
 
-/** Solar from the share of the mix it's put at by the Carbon Intensity service, for the weeks that Elexon hasn't got. */
-async function solarShare(date: string, half: number, rest: number[]) {
-  const from = shift(date, -1);
+/** Elexon's newest word on each half hour. For some of a year it put solar out twice, first as an early guess. */
+function latest(all: Row[]) {
+  const out = new Map<string, Row>();
+  for (const r of all) {
+    const key = [r.settlementDate, r.settlementPeriod, r.psrType].join(" ");
+    const other = out.get(key);
+    if (!other || String(r.publishTime) > String(other.publishTime)) out.set(key, r);
+  }
+  return [...out.values()];
+}
+
+/** How far either side of a half hour to look for what's usual, and how far under that it has to be to be wrong */
+const NEAR = 6;
+const UNDER = 0.92;
+/**
+ * Which half hours have come out short. Each is an average of five-minute readings, and any that never arrived
+ * are counted as nothing. Nuclear gives it away: it can't drop and be back within hours, so if it seems to have
+ * and everything else has too, it's the readings.
+ */
+export function shortHalves(nuclear: number[], rest: number[]) {
+  const dips = (all: number[], i: number) =>
+    all[i] <
+    UNDER *
+      Math.min(
+        Math.max(...all.slice(Math.max(0, i - NEAR), i)),
+        Math.max(...all.slice(i + 1, i + 1 + NEAR)),
+      );
+  return new Set(nuclear.flatMap((_, i) => (dips(nuclear, i) && dips(rest, i) ? [i] : [])));
+}
+/** The same power, drawn straight across any half hours that came out short. */
+const mended = (made: Omit<Fetched["made"], "solar" | "abroad">) => {
+  const short = shortHalves(
+    made.nuclear,
+    made.wind.map((gw, i) => gw + made.gas[i] + made.other[i]),
+  );
+  const across = (all: number[]) =>
+    filled(
+      all.map((gw, i) => (short.has(i) ? null : gw)),
+      "power",
+      false,
+    ).map((gw) => round(gw, 2));
+  return {
+    wind: across(made.wind),
+    nuclear: across(made.nuclear),
+    gas: across(made.gas),
+    other: across(made.other),
+  };
+};
+
+const LONDON = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", dateStyle: "short" });
+/** When a day starts here, which in summer is 11pm the day before in UTC. */
+function midnight(date: string) {
+  const from = Date.parse(`${shift(date, -1)}T22:00Z`);
+  return [0, 1, 2].map((h) => from + h * 3_600_000).find((t) => LONDON.format(t) === date)!;
+}
+/** How many half hours there are in a day here: 48, but for the two when the clocks change. */
+const halvesIn = (date: string) => (midnight(shift(date, 1)) - midnight(date)) / HALF;
+
+/** GW of solar by the half hour, from the share of the mix the Carbon Intensity service puts it at. It's out long before Elexon's. */
+async function solarShare(date: string, rest: number[]) {
+  const from = midnight(date);
   const res = await fetch(
-    `https://api.carbonintensity.org.uk/generation/${from}T22:00Z/${shift(date, 1)}T00:00Z`,
+    `https://api.carbonintensity.org.uk/generation/${iso(from)}/${iso(from + rest.length * HALF)}`,
     { signal: AbortSignal.timeout(30_000) },
   );
   if (!res.ok) throw new Error(`${res.status} for the solar on ${date}`);
   const { data } = (await res.json()) as {
     data: { from: string; generationmix: { fuel: string; perc: number }[] }[];
   };
-  const local = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", dateStyle: "short" });
-  const today = data.filter((d) => local.format(new Date(d.from)) === date).slice(0, half);
-  if (today.length < half) throw new Error(`Part of the solar is missing on ${date}`);
-  return today.map((d, i) => {
-    const part = (d.generationmix.find((g) => g.fuel === "solar")?.perc ?? 0) / 100;
-    return round((rest[i] * part) / (1 - part), 2);
+  const parts = new Map(
+    data.map((d) => [
+      (Date.parse(d.from) - from) / HALF,
+      (d.generationmix.find((g) => g.fuel === "solar")?.perc ?? 0) / 100,
+    ]),
+  );
+  return rest.map((gw, i) => {
+    const part = parts.get(i);
+    return part === undefined ? null : round((gw * part) / (1 - part), 2);
   });
 }
 
@@ -73,21 +143,12 @@ export async function unitFuels() {
   );
 }
 
-/** How many half hours there are in a day here: 48, but for the two when the clocks change. */
-function halvesIn(date: string) {
-  const local = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", dateStyle: "short" });
-  const from = Date.parse(`${shift(date, -1)}T22:00Z`);
-  return Array.from({ length: 56 }, (_, i) => local.format(new Date(from + i * 1_800_000))).filter(
-    (d) => d === date,
-  ).length;
-}
-
 /** A day. If it has to be whole, then one with any gaps in it is an error, as they may only be late. */
 export async function fetchDay(
   date: string,
   fuels: Map<string, string>,
   whole: boolean,
-): Promise<Day> {
+): Promise<Fetched> {
   const paid = "balancing/settlement/indicative/cashflows/all";
   const moved = "balancing/settlement/indicative/volumes/all";
   const [made, sun, market, system, forecast, bidPaid, offerPaid, bidMoved, offerMoved] =
@@ -137,28 +198,34 @@ export async function fetchDay(
       0,
     );
   const all = (r: Row) => r.dataType === "Tagged";
-  const wind = (f: string) => f === "WIND";
-  const gas = (f: string) => f === "CCGT" || f === "OCGT";
+  const abroad = gw(isAbroad);
+  const here = mended({
+    wind: gw(wind),
+    nuclear: gw((f) => f === "NUCLEAR"),
+    gas: gw(gas),
+    other: gw(isOther),
+  });
   let solar: number[];
   try {
-    solar = list(sun, "quantity", (r) => r.psrType === "Solar").map((n) => round(n / 1000, 2));
+    solar = list(latest(sun), "quantity", (r) => r.psrType === "Solar").map((n) =>
+      round(n / 1000, 2),
+    );
   } catch {
-    solar = await solarShare(
-      date,
-      half,
-      gw((f) => !isAbroad(f)).map((n, i) => n + Math.max(0, gw(isAbroad)[i])),
+    solar = filled(
+      await solarShare(
+        date,
+        withoutSolar(
+          here.wind.map((n, i) => n + here.nuclear[i] + here.gas[i] + here.other[i]),
+          abroad,
+        ),
+      ),
+      "solar",
+      whole,
     );
   }
   return {
     date,
-    made: {
-      wind: gw(wind),
-      solar,
-      nuclear: gw((f) => f === "NUCLEAR"),
-      other: gw((f) => !wind(f) && !gas(f) && f !== "NUCLEAR" && !isAbroad(f)),
-      gas: gw(gas),
-      abroad: gw(isAbroad),
-    },
+    made: { ...here, solar, abroad },
     price: list(market, "price").map((n) => round(n, 1)),
     system: list(system, "systemSellPrice").map((n) => round(n, 1)),
     grid: {
@@ -210,9 +277,35 @@ const FIRST_READING = "II";
 const unreadable = (mw: number | null | undefined, plan: number) =>
   plan >= UNREAD.mw && (!mw || mw < -Math.max(UNREAD.mw, plan / 2));
 
+const MINUTE = 60_000;
+/**
+ * The most each unit says it could give, in MW, averaged over some minutes from a start. One that breaks down says
+ * so there and then, while its plan stands for hours. The newest notice counts, and with none there's no limit.
+ */
+export function limits(notices: Row[], start: number, minutes: number) {
+  const most = new Map<string, number[]>();
+  for (const r of notices.toSorted((a, b) =>
+    String(a.notificationTime) < String(b.notificationTime) ? -1 : 1,
+  )) {
+    const unit = String(r.bmUnit);
+    const [from, to] = [Date.parse(String(r.timeFrom)), Date.parse(String(r.timeTo))];
+    const [low, high] = [Number(r.levelFrom), Number(r.levelTo)];
+    const all = most.get(unit) ?? new Array<number>(minutes).fill(Infinity);
+    most.set(unit, all);
+    const last = Math.min(minutes, (to - start) / MINUTE);
+    for (let m = Math.max(0, Math.ceil((from - start) / MINUTE)); m < last; m++) {
+      all[m] = low + ((high - low) * (start + m * MINUTE - from)) / (to - from);
+    }
+  }
+  return (unit: string, from: number, to: number) => {
+    const some = most.get(unit)?.slice(from, to);
+    return some?.length ? sum(some) / some.length : Infinity;
+  };
+}
+
 /**
  * Every unit's day. Each has to say what it's about to run at, and that plus what it was then told to
- * change by is out by the next morning, and close. What the meters read takes about a week, and gets
+ * change by is out by the next morning, and close, so long as it's no more than it said it could give. What the meters read takes about a week, and gets
  * corrected for months. Where one plainly hasn't been read, it's the plan that's used, and it says so.
  */
 export async function fetchUnits(date: string, units: string[], metered: boolean) {
@@ -234,15 +327,14 @@ export async function fetchUnits(date: string, units: string[], metered: boolean
   };
 
   const indicative = "balancing/settlement/indicative";
-  const [bids, offers, bidPaid, offerPaid, notified] = await Promise.all([
+  const around = `from=${shift(date, -1)}T22:30Z&to=${shift(date, 1)}T00:30Z`;
+  const [bids, offers, bidPaid, offerPaid, notified, able] = await Promise.all([
     rows(`${indicative}/volumes/all/bid/${date}`),
     rows(`${indicative}/volumes/all/offer/${date}`),
     rows(`${indicative}/cashflows/all/bid/${date}`),
     rows(`${indicative}/cashflows/all/offer/${date}`),
-    forUnits(
-      units,
-      `datasets/PN/stream?from=${shift(date, -1)}T22:30Z&to=${shift(date, 1)}T00:30Z`,
-    ),
+    forUnits(units, `datasets/PN/stream?${around}`),
+    forUnits(units, `datasets/MELS/stream?${around}`),
   ]);
   for (const [volumes, flows, moved, paid] of [
     [bids, bidPaid, "down", "downPaid"],
@@ -272,8 +364,12 @@ export async function fetchUnits(date: string, units: string[], metered: boolean
     );
   }
   if (!Object.keys(plans).length) throw new Error("No plans in yet");
+  const limit = limits(able, midnight(date), half * 30);
   const planned = (unit: string, i: number) =>
-    (plans[unit]?.mw?.[i] ?? 0) + ((out[unit]?.down?.[i] ?? 0) + (out[unit]?.up?.[i] ?? 0)) * 2;
+    Math.min(
+      limit(unit, i * 30, i * 30 + 30),
+      (plans[unit]?.mw?.[i] ?? 0) + ((out[unit]?.down?.[i] ?? 0) + (out[unit]?.up?.[i] ?? 0)) * 2,
+    );
 
   const read: Record<string, (number | null)[]> = {};
   const first = new Set<string>();
@@ -305,10 +401,10 @@ export async function fetchUnits(date: string, units: string[], metered: boolean
 
 const sum = (all: number[]) => all.reduce((a, b) => a + b, 0);
 
-/** Puts units together into the stations they're part of. What a station uses itself, or to fill up, isn't something it generated. */
+/** Puts units together into the stations they're part of. What a station uses itself isn't something it generated, but what a store uses to fill up is kept, below nothing. */
 export function inStations(
   units: Record<string, Unit>,
-  stations: readonly { id: number; units: string[] }[],
+  stations: readonly Listed[],
   halves: number,
 ): Record<string, Shift> {
   const out: Record<string, Shift> = {};
@@ -316,16 +412,16 @@ export function inStations(
     const mine = s.units.flatMap((u) => units[u] ?? []);
     const add = (what: Exclude<keyof Unit, "about">) =>
       Array.from({ length: halves }, (_, i) => sum(mine.map((u) => u[what]?.[i] ?? 0)));
-    const mw = add("mw").map((n) => Math.round(Math.max(0, n)));
+    const mw = add("mw").map((n) => Math.round(isStore(s.kind) ? n : Math.max(0, n)));
     const down = add("down").map((n) => Math.round(Math.max(0, -n)));
     const up = add("up").map((n) => Math.round(Math.max(0, n)));
     const paid: [number, number] = [
       Math.round(sum(add("downPaid"))),
       Math.round(sum(add("upPaid"))),
     ];
-    if (!sum(mw) && !sum(down) && !sum(up) && !paid[0] && !paid[1]) continue;
+    if (!mw.some(Boolean) && !sum(down) && !sum(up) && !paid[0] && !paid[1]) continue;
     out[s.id] = {
-      ...(sum(mw) && { mw }),
+      ...(mw.some(Boolean) && { mw }),
       ...(sum(down) && { down }),
       ...(sum(up) && { up }),
       ...((paid[0] || paid[1]) && { paid }),
@@ -380,41 +476,43 @@ export function toldIn(start: number, plans: Row[], orders: Row[]) {
 /** Elexon adds up what everyone was told about 20 minutes after each half hour, so the last one or two can still be to come. */
 const LATE = 2;
 
-/** Today up to this minute. The half hour we're in goes by what each station should be doing now, as it's not been added up yet. */
-export async function fetchLive(
-  stations: readonly { id: number; units: string[] }[],
-  now = new Date(),
-): Promise<Live> {
-  const date = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Europe/London",
-    dateStyle: "short",
-  }).format(now);
-  const half = halvesIn(date);
-  const starts = Array.from(
-    { length: 56 },
-    (_, i) => Date.parse(`${shift(date, -1)}T22:00Z`) + i * 1_800_000,
+/** What's not out yet is taken to be the same as the nearest one that is. */
+const nearest = (all: (number | null)[]) => {
+  const known = all.flatMap((n, i) => (n === null ? [] : [i]));
+  return all.map(
+    (n, i) =>
+      n ??
+      (known.length
+        ? all[known.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a))]!
+        : 0),
   );
-  const midnight = starts.find(
-    (t) =>
-      new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", dateStyle: "short" }).format(
-        new Date(t),
-      ) === date,
-  )!;
-  const at = Math.min(half - 1, Math.floor((now.getTime() - midnight) / 1_800_000));
-  const iso = (t: number) => `${new Date(t).toISOString().slice(0, 16)}Z`;
+};
+
+/** Today up to this minute. The half hour we're in goes by what each station should be doing now, as it's not been added up yet. */
+export async function fetchLive(stations: readonly Listed[], now = new Date()): Promise<Live> {
+  const date = LONDON.format(now);
+  const half = halvesIn(date);
+  const start = midnight(date);
+  const at = Math.min(half - 1, Math.floor((now.getTime() - start) / HALF));
   const all = stations.flatMap((s) => s.units);
-  const [units, market, made, orders, plans] = await Promise.all([
+  const [units, market, system, mix, minutes, sun, orders, able, plans] = await Promise.all([
     fetchUnits(date, all, false),
     rows(
-      `balancing/pricing/market-index?from=${iso(midnight)}&to=${iso(now.getTime())}&dataProviders=APXMIDP`,
+      `balancing/pricing/market-index?from=${iso(start)}&to=${iso(now.getTime())}&dataProviders=APXMIDP`,
+    ),
+    rows(`balancing/settlement/system-prices/${date}`),
+    rows(`datasets/FUELHH?settlementDateFrom=${date}&settlementDateTo=${date}`),
+    rows(
+      `datasets/FUELINST?publishDateTimeFrom=${iso(now.getTime() - HALF)}&publishDateTimeTo=${iso(now.getTime())}`,
     ),
     rows(
-      `datasets/FUELINST?publishDateTimeFrom=${iso(now.getTime() - 1_800_000)}&publishDateTimeTo=${iso(now.getTime())}`,
+      `generation/actual/per-type/wind-and-solar?from=${date}&to=${date}&settlementPeriodFrom=1&settlementPeriodTo=50`,
     ),
     // Orders given in the last few hours can still be standing
     rows(
-      `datasets/BOALF/stream?from=${iso(now.getTime() - 4 * 3_600_000)}&to=${iso(now.getTime() + 1_800_000)}`,
+      `datasets/BOALF/stream?from=${iso(now.getTime() - 4 * 3_600_000)}&to=${iso(now.getTime() + HALF)}`,
     ),
+    forUnits(all, `datasets/MELS/stream?from=${iso(start + at * HALF)}&to=${iso(now.getTime())}`),
     Promise.all(
       Array.from({ length: Math.min(LATE, at) + 1 }, (_, i) =>
         rows(
@@ -426,7 +524,7 @@ export async function fetchLive(
 
   for (let i = Math.max(0, at - LATE); i < at; i++) {
     if (Object.values(units).some((u) => u.down?.[i] || u.up?.[i])) continue;
-    for (const [u, { down, up }] of toldIn(midnight + i * 1_800_000, plans, orders)) {
+    for (const [u, { down, up }] of toldIn(start + i * HALF, plans, orders)) {
       if (!all.includes(u)) continue;
       const unit = (units[u] ??= {});
       const put = (list: number[] | undefined, n: number) =>
@@ -438,8 +536,10 @@ export async function fetchLive(
   }
 
   const levels = levelsAt(now.getTime(), plans, orders);
+  const limit = limits(able, Math.floor(now.getTime() / MINUTE) * MINUTE, 1);
   for (const u of all) {
-    const { plan, mw } = levels.get(u) ?? { plan: 0, mw: 0 };
+    const level = levels.get(u) ?? { plan: 0, mw: 0 };
+    const [plan, mw] = [level.plan, level.mw].map((n) => Math.min(n, limit(u, 0, 1)));
     const unit = units[u] ?? (plan || mw ? (units[u] = {}) : null);
     if (!unit) continue;
     // The plans run on past now, and those haven't happened
@@ -450,38 +550,80 @@ export async function fetchLive(
     unit.up = upTo(unit.up, Math.max(0, mw - plan) / 2);
   }
 
-  const paid = new Array<number | null>(at + 1).fill(null);
-  for (const r of market) {
-    if (r.settlementDate === date && Number(r.volume) && Number(r.settlementPeriod) <= at + 1) {
-      paid[Number(r.settlementPeriod) - 1] = Number(r.price);
+  /** What's out so far, by the half hour. */
+  const soFar = (from: Row[], value: string, is: (r: Row) => boolean) => {
+    const out = new Array<number | null>(at + 1).fill(null);
+    for (const r of from) {
+      const i = Number(r.settlementPeriod) - 1;
+      if (r.settlementDate === date && i <= at && is(r)) out[i] = (out[i] ?? 0) + Number(r[value]);
     }
-  }
-  const known = paid.flatMap((n, i) => (n === null ? [] : [i]));
-  // A price that isn't out yet is taken to be the same as the nearest one that is
-  const price = paid.map(
-    (n, i) =>
-      n ??
-      (known.length
-        ? paid[known.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a))]!
-        : 0),
-  );
-  const newest = made.reduce((t, r) => (String(r.startTime) > t ? String(r.startTime) : t), "");
-  const gw = (is: (fuel: string) => boolean) =>
-    round(
-      sum(
-        made
-          .filter((r) => r.startTime === newest && is(String(r.fuelType)))
-          .map((r) => Math.max(0, Number(r.generation))),
-      ) / 1000,
-      1,
+    return out;
+  };
+  const newest = minutes.reduce((t, r) => (String(r.startTime) > t ? String(r.startTime) : t), "");
+  const gw = (is: (fuel: string) => boolean) => {
+    const out = soFar(mix, "generation", (r) => is(String(r.fuelType)));
+    out[at] = sum(
+      minutes
+        .filter((r) => r.startTime === newest && is(String(r.fuelType)))
+        .map((r) => Number(r.generation)),
     );
+    return nearest(out).map((n) => round(n / 1000, 2));
+  };
+  const abroad = gw(isAbroad);
+  const here = mended({
+    wind: gw(wind),
+    nuclear: gw((f) => f === "NUCLEAR"),
+    gas: gw(gas),
+    other: gw(isOther),
+  });
+  const sunny = soFar(latest(sun), "quantity", (r) => r.psrType === "Solar").map(
+    (n) => n && n / 1000,
+  );
+  // Elexon's solar is a couple of hours behind, so the rest comes from elsewhere. It's no reason to have nothing at all
+  const shares = await solarShare(
+    date,
+    withoutSolar(
+      here.wind.map((n, i) => n + here.nuclear[i] + here.gas[i] + here.other[i]),
+      abroad,
+    ),
+  ).catch(() => []);
+  const shifts = inStations(units, stations, at + 1);
   return {
     at: now.toISOString(),
     date,
-    price: price.map((n) => round(n, 1)),
-    wind: gw((f) => f === "WIND"),
-    gas: gw((f) => f === "CCGT" || f === "OCGT"),
-    total: gw(() => true),
-    all: inStations(units, stations, at + 1),
+    price: nearest(soFar(market, "price", (r) => Number(r.volume) > 0)).map((n) => round(n, 1)),
+    system: nearest(soFar(system, "systemSellPrice", () => true)).map((n) => round(n, 1)),
+    ...withStores(
+      {
+        ...here,
+        solar: nearest(sunny.map((n, i) => n ?? shares[i] ?? null)).map((n) => round(n, 2)),
+        abroad,
+      },
+      storesIn(shifts, stations, at + 1),
+    ),
+    all: shifts,
   };
+}
+
+/** GW of wind each hour of a day that's still to come, from the newest forecast there is. */
+export async function fetchForecast(date: string, now = new Date()): Promise<Forecast> {
+  const all = await rows(
+    `datasets/WINDFOR?publishDateTimeFrom=${iso(now.getTime() - 12 * 3_600_000)}&publishDateTimeTo=${iso(now.getTime())}`,
+  );
+  const published = all.reduce(
+    (t, r) => (String(r.publishTime) > t ? String(r.publishTime) : t),
+    "",
+  );
+  const at = new Map(
+    all
+      .filter((r) => r.publishTime === published)
+      .map((r) => [Date.parse(String(r.startTime)), Number(r.generation) / 1000]),
+  );
+  const hours = Array.from(
+    { length: halvesIn(date) / 2 },
+    (_, i) => at.get(midnight(date) + i * 2 * HALF) ?? null,
+  );
+  // Before the small hours' forecast is out, the last hour or two of tomorrow isn't in one
+  if (hours.filter((n) => n === null).length > 3) throw new Error(`No forecast for ${date} yet`);
+  return { date, published, forecast: nearest(hours).map((n) => round(n, 2)) };
 }

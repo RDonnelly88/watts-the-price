@@ -19,7 +19,7 @@ describe("a challenge", () => {
 
   it("says which week and what they got, and dares somebody else", () => {
     expect(shareChallenge({ from: "2026-03-04", beat: 498 }, "https://a.test")).toBe(
-      "Watts the Price, week from 4 March: 498 out of 700\nBeat my score.\nhttps://a.test/?week=2026-03-04&beat=498",
+      "Watts the Price, week from 4 March: 498 out of 700\nBeat my score.\nhttps://a.test/week?week=2026-03-04&beat=498",
     );
   });
 

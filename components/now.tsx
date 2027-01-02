@@ -1,17 +1,11 @@
 "use client";
 
-import { useState } from "react";
-
-import { Bubble, WhoTo } from "@/components/bubble";
-import { usePlaying } from "@/components/charts";
-import { StationMap } from "@/components/map";
-import { LiveScene } from "@/components/scene";
+import { Levels, Scene } from "@/components/scene";
 import { Quiet } from "@/components/ui";
-import { blowOf, nowSays, pounds, type Cast, type NowMood } from "@/lib/cast";
-import type { Day } from "@/lib/day";
-import { useLive, useStations } from "@/lib/queries";
-import type { Live, Station, StationKind } from "@/lib/station";
-import { num } from "@/lib/units";
+import { allGwh, average, dayName } from "@/lib/day";
+import { useDays, useLive } from "@/lib/queries";
+import { ALONE } from "@/lib/site";
+import { num, pounds } from "@/lib/units";
 
 const TIME = new Intl.DateTimeFormat("en-GB", {
   timeZone: "Europe/London",
@@ -19,83 +13,51 @@ const TIME = new Intl.DateTimeFormat("en-GB", {
   minute: "2-digit",
   hour12: true,
 });
+export const timeOf = (at: string) => TIME.format(new Date(at)).replace(" ", "");
 
-/** Today so far. */
-export function Now({ days }: { days: Day[] }) {
+/** Where Britain's power is coming from this minute, or on the last whole day if there's no finding out. */
+export function Now() {
+  const { data: days } = useDays();
   const { data: live, isError, refetch } = useLive();
-  if (live) return <Today days={days} live={live} stale={isError} />;
+  const last = days?.at(-1);
+  // Nothing's drawn from the day before while there's still a chance of the real thing
+  const day = live ?? (isError || ALONE ? last : undefined);
+  const at = live ? live.price.length - 1 : null;
   return (
-    <div
-      role="status"
-      className="grid min-h-[60vw] place-items-center gap-3 rounded-xl bg-soft px-4 py-3 text-center sm:min-h-[400px]"
-    >
-      {isError ? (
-        <div>
-          <p className="font-bold">Elexon’s not picking up</p>
-          <p>Give it a minute and try again. The days that have been are all still here.</p>
-          <Quiet className="mt-3" onClick={() => void refetch()}>
-            Try again
-          </Quiet>
+    <section aria-labelledby="now" className="overflow-hidden rounded-2xl bg-card text-text">
+      <header className="flex flex-wrap items-baseline justify-between gap-x-4 px-4 pt-3 pb-2">
+        <h2 id="now" className="display text-2xl">
+          {live ? "Britain right now" : day ? dayName(day.date) : "Britain right now"}
+        </h2>
+        <p role="status" className="font-semibold tabular-nums">
+          {live
+            ? `${timeOf(live.at)}, ${pounds(live.price[live.price.length - 1])} a MWh`
+            : day
+              ? `${pounds(average(day))} a MWh`
+              : "Ringing round…"}
+        </p>
+      </header>
+      <div className="relative aspect-[2/1] overflow-hidden bg-soft">
+        {day && <Scene day={day} at={at} className="block w-full" />}
+      </div>
+      <div className="min-h-[5.5rem] px-1 pt-3 pb-3 sm:px-3">
+        {day && <Levels day={day} at={at} />}
+        {day && (
+          <p className="mt-2 text-center text-sm text-muted">
+            {at === null ? `GWh over the day, out of ${num(allGwh(day))}` : "GW, this minute"}
+          </p>
+        )}
+      </div>
+      {isError && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-edge px-4 py-3 text-[15px]">
+          <p>
+            {live
+              ? "Elexon’s not picking up, so that’s the last we heard."
+              : "Elexon’s not picking up, so this is the last whole day."}
+          </p>
+          <Quiet onClick={() => void refetch()}>Try again</Quiet>
         </div>
-      ) : (
-        <p>Ringing round every power station…</p>
       )}
-    </div>
-  );
-}
-
-/** How they're all getting on, from what their stations are up to this minute. */
-function moodOf(live: Live, stations: Station[]): NowMood {
-  const now = (kind: StationKind, of: (s: Station) => number) =>
-    stations.reduce((n, s) => (s.kind === kind ? n + of(s) : n), 0);
-  const generating = (s: Station) => live.all[s.id]?.mw?.at(-1) ?? 0;
-  return {
-    at: live.at,
-    wind: live.wind,
-    gas: live.gas,
-    blow: blowOf(live.wind * 24),
-    sun: Math.min(
-      1,
-      now("solar", generating) /
-        Math.max(
-          1,
-          now("solar", (s) => s.most),
-        ),
-    ),
-    gasPart: live.gas / Math.max(1, live.total),
-    battery: now("battery", generating),
-  };
-}
-
-function Today({ days, live, stale }: { days: Day[]; live: Live; stale: boolean }) {
-  const last = live.price.length - 1;
-  // Nothing's been picked until it has, so it stays on now as the day moves on
-  const [at, setAt] = useState<number | null | "now">("now");
-  const play = usePlaying(live.price.length, at === "now" ? last : at, (to) =>
-    setAt(to === last ? "now" : to),
-  );
-  const { data: stations } = useStations();
-  const [who, setWho] = useState<Cast>("gail");
-  const mood = stations && moodOf(live, stations.all);
-  return (
-    <>
-      {mood && (
-        <>
-          <div className="overflow-hidden rounded-2xl">
-            <LiveScene mood={mood} onPick={setWho} className="mx-auto block w-full max-w-[560px]" />
-          </div>
-          <WhoTo who={who} onWho={setWho} />
-          <div aria-live="polite">
-            <Bubble says={nowSays(who, mood)} />
-          </div>
-        </>
-      )}
-      <p className="font-semibold" role="status">
-        At {TIME.format(new Date(live.at)).replace(" ", "")}: {num(live.wind, 1)} GW of wind,{" "}
-        {num(live.gas, 1)} GW of gas, and {pounds(live.price[last])} a MWh.
-        {stale && " That’s the last we heard."}
-      </p>
-      <StationMap days={days} day={live} live={live} play={play} />
-    </>
+    </section>
   );
 }

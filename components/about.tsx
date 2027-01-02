@@ -1,23 +1,58 @@
+import Link from "next/link";
+
 import { Card, MAIN, PageHead } from "@/components/ui";
 
 const FRESH = [
   {
-    when: "Right now",
-    what: "What each station said it was about to generate, plus what the grid’s told it to change. It’s about ten minutes old.",
+    name: "Right now",
+    what: "Where the country’s power’s coming from is a few minutes old. What each station’s up to is what it said it was about to do, plus what the grid’s told it to change.",
   },
   {
-    when: "The next morning",
-    what: "Yesterday’s power mix, prices and balancing are all in, and it can be played.",
+    name: "Mid-morning",
+    what: "Yesterday’s power, prices and balancing come in, and calls on it are scored.",
   },
   {
-    when: "A week or so on",
-    what: "The meters have been read, so each station shows what it really generated.",
+    name: "A week or so on",
+    what: "The meters have been read, so each station shows what it really did.",
   },
   {
-    when: "After a month",
+    name: "After a month",
     what: "The readings have been checked and corrected, and that’s the one that’s kept.",
   },
 ];
+
+const PRICES = [
+  {
+    name: "Market price",
+    what: "The market index price: the average that power changed hands for just before each half hour. It’s the one you guess, and GWA’s worked out from it. It’s not the day-ahead price, and it’s before any contract or subsidy.",
+  },
+  {
+    name: "System price",
+    what: "What anyone pays, or gets, for generating or using a different amount from what they’d said. There’s one for the whole country each half hour.",
+  },
+  {
+    name: "Balancing prices",
+    what: "What each station’s paid to turn up or down when the grid asks. Every station names its own, so there isn’t one for the country. They’re on the map.",
+  },
+  {
+    name: "GWA",
+    what: "Generation-weighted average: what a station’s power fetched on average, counting each half hour by how much it generated in it. In any one half hour everybody gets the same, so it only means something over a day or more.",
+  },
+];
+
+const Terms = ({ all }: { all: { name: string; what: string }[] }) => (
+  <dl className="mt-2">
+    {all.map(({ name, what }) => (
+      <div
+        key={name}
+        className="border-t border-edge py-3 first:border-0 sm:grid sm:grid-cols-[150px_1fr] sm:gap-4"
+      >
+        <dt className="font-bold">{name}</dt>
+        <dd>{what}</dd>
+      </div>
+    ))}
+  </dl>
+);
 
 export function About() {
   return (
@@ -31,12 +66,16 @@ export function About() {
           <h2 className="display text-2xl">What this is</h2>
           <div className="mt-2 flex max-w-[66ch] flex-col gap-3">
             <p>
-              A guessing game about Britain’s power. Every day in it really happened. You see how
-              one went, then say how windy the next one was and what power cost.
+              A daily guessing game about Britain’s power. Say how much wind there’ll be tomorrow
+              and what power will cost, by midnight. You get up to 50 points for each, and the real
+              numbers come in the morning after it’s over.
             </p>
             <p>
-              Gail, Ray, Celia, Bernie and Isla are made up. The numbers they’re so pleased with
-              aren’t.
+              If that’s too long to wait, you can{" "}
+              <Link href="/week" className="font-bold underline underline-offset-2">
+                play a week that’s already been
+              </Link>
+              .
             </p>
             <p>
               If you’d rather run the company, try{" "}
@@ -48,43 +87,45 @@ export function About() {
               >
                 Turbine Tycoon
               </a>
-              . Ron’s in that one too.
+              .
             </p>
           </div>
         </Card>
         <Card>
+          <h2 className="display text-2xl">Which price is which</h2>
+          <Terms all={PRICES} />
+        </Card>
+        <Card>
           <h2 className="display text-2xl">How fresh it is</h2>
-          <dl className="mt-2">
-            {FRESH.map((f) => (
-              <div
-                key={f.when}
-                className="border-t border-edge py-3 first:border-0 sm:grid sm:grid-cols-[150px_1fr] sm:gap-4"
-              >
-                <dt className="font-bold">{f.when}</dt>
-                <dd>{f.what}</dd>
-              </div>
-            ))}
-          </dl>
+          <Terms all={FRESH} />
         </Card>
         <Card>
           <h2 className="display text-2xl">What to watch for</h2>
           <ul className="mt-2 flex list-disc flex-col gap-2 pl-5">
             <li>
-              The price is the market index price: the average that power changed hands for just
-              before each half hour. It’s not the day-ahead price, and it’s before any contract or
-              subsidy.
+              Wind is the farms that are metered nationally. Smaller ones feed the local network,
+              and generate getting on for a quarter as much again.
             </li>
             <li>
-              What a station earned (its GWA) is worked out from that one price, so it’s not what
-              its owner was really paid.
+              Solar’s an estimate, as nobody meters every roof. It counts them all on the charts,
+              but rooftops and most small sites aren’t on the map.
+            </li>
+            <li>What came from abroad is what came in down the cables, less what went out.</li>
+            <li>
+              The batteries are the big ones. Smaller ones, and a few that aren’t on the map yet,
+              are in with the rest.
+            </li>
+            <li>
+              What a station earned is worked out from the market price, so it’s not what its owner
+              was really paid.
+            </li>
+            <li>
+              The cost of balancing is what went through the balancing mechanism. The National
+              Energy System Operator pays for some help in other ways, so its whole bill is bigger.
             </li>
             <li>
               A wind farm’s plan is a forecast, so until the meters are in it can be a fair bit out.
               Gas is usually spot on.
-            </li>
-            <li>
-              Rooftop solar and most small sites aren’t on the map, as they don’t sell straight into
-              the national market.
             </li>
             <li>
               Now and again a meter isn’t read, or a price is missing. Where that’s been filled in
@@ -95,8 +136,8 @@ export function About() {
         <Card>
           <h2 className="display text-2xl">What’s kept</h2>
           <p className="mt-2 max-w-[66ch]">
-            Your week and your best score stay on your own device. Visits are counted, without
-            cookies or names.
+            Your calls and your scores stay on your own device. Visits are counted, without cookies
+            or names.
           </p>
         </Card>
       </div>

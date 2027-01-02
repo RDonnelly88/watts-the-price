@@ -1,5 +1,3 @@
-import { cn } from "@/lib/cn";
-
 /** The cat, with one eye open. */
 export const Ron = () => (
   <g>
@@ -41,42 +39,4 @@ export const Ron = () => (
     />
     <path d="M-7.800 -6.900h1.600l-0.800 0.900z" fill="#e8637d" />
   </g>
-);
-
-/** Isla Watt, who's had the forecast and isn't sure about it. */
-const Isla = () => (
-  <svg viewBox="-13 -44 26 26" aria-hidden className="size-12 shrink-0 rounded-full bg-soft">
-    <path d="M-8.5 -9V-19Q-8.5 -26 0 -26Q8.5 -26 8.5 -19V-9Q0 -5.500 -8.5 -9Z" fill="#17a398" />
-    <path d="M3 -25.6Q8.5 -25 8.5 -19V-9Q6 -7.600 3 -7.200Z" fill="#158f86" />
-    <path d="M-8.500 -33Q-10 -21 -7 -20H7Q10 -21 8.500 -33Z" fill="#c8552b" />
-    <circle cx="0" cy="-32" r="8" fill="#f3c9a5" />
-    <path
-      d="M-8.400 -31Q-9.500 -41.500 0 -41.500Q9.500 -41.500 8.400 -31Q7 -36 2 -36.500Q-5 -36 -8.400 -31Z"
-      fill="#c8552b"
-    />
-    <path
-      d="M-3 -31.500v1.200M3 -31.500v1.200"
-      stroke="#0b2f35"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-    />
-    <path
-      d="M-1.600 -27.400q1.600 1.200 3.200 0"
-      stroke="#0b2f35"
-      strokeWidth="1"
-      fill="none"
-      strokeLinecap="round"
-    />
-  </svg>
-);
-
-/** Who's talking, when it's the forecast. */
-export const Speaker = ({ className }: { className?: string }) => (
-  <div className={cn("flex items-center gap-3", className)}>
-    <Isla />
-    <p className="leading-tight">
-      <span className="block font-bold">Isla Watt</span>
-      <span className="text-sm text-muted">Market analyst. Knows why everything moved</span>
-    </p>
-  </div>
 );

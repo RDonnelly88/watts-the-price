@@ -4,8 +4,10 @@ import type { KnipConfig } from "knip";
 const production = process.argv.includes("--production");
 
 const config: KnipConfig = {
-  entry: ["scripts/*.ts!", "artifact/main.tsx!"],
+  entry: ["scripts/*.ts!", "artifact/main.tsx!", "artifact/next-*.tsx!"],
   project: ["**/*.{ts,tsx,js,mjs,css}!", "!{tests,e2e}/**!", "!*.config.*!"],
+  // The one-file build swaps these in for Next's own, so their exports are imported by another name
+  ignoreIssues: { "artifact/next-*.tsx": ["exports"] },
   includeEntryExports: true,
   // A test may need something exported that the app itself only uses in one file
   ignoreExportsUsedInFile: production,

@@ -1,5 +1,6 @@
 "use client";
 
+import { ChartArea, Info, Lightbulb, MapPin, Target, type LucideIcon } from "lucide-react";
 import { motion } from "motion/react";
 import type { Route } from "next";
 import Link from "next/link";
@@ -9,9 +10,12 @@ import { cn } from "@/lib/cn";
 import { SLIDE } from "@/lib/motion";
 import { NAME } from "@/lib/site";
 
-const PAGES: { href: Route; name: string }[] = [
-  { href: "/", name: "Play" },
-  { href: "/about", name: "About" },
+const PAGES: { href: Route; name: string; icon: LucideIcon; also?: Route }[] = [
+  { href: "/", name: "Play", icon: Target, also: "/week" },
+  { href: "/why", name: "Why", icon: Lightbulb },
+  { href: "/map", name: "Map", icon: MapPin },
+  { href: "/charts", name: "Charts", icon: ChartArea },
+  { href: "/about", name: "About", icon: Info },
 ];
 
 export function SiteHeader() {
@@ -42,29 +46,37 @@ export function SiteHeader() {
           </svg>
           {NAME}
         </Link>
-        <nav aria-label="Pages" className="-mr-3 flex gap-1">
-          {PAGES.map(({ href, name }) => (
-            <Link
-              key={href}
-              href={href}
-              aria-current={path === href ? "page" : undefined}
-              className={cn(
-                "relative flex min-h-14 items-center border-y-4 border-transparent px-3 font-semibold",
-                path !== href && "hover:border-b-white/40",
-              )}
-            >
-              {name}
-              {/* One line for them all, so it slides from page to page */}
-              {path === href && (
-                <motion.span
-                  layoutId="here"
-                  aria-hidden
-                  className="absolute inset-x-0 -bottom-1 h-1 bg-sun"
-                  transition={SLIDE}
-                />
-              )}
-            </Link>
-          ))}
+        {/* Along the bottom of a phone, where a thumb can get at it, and up here on anything bigger */}
+        <nav
+          aria-label="Pages"
+          className="fixed inset-x-0 bottom-0 z-30 grid grid-cols-5 border-t border-white/15 bg-bar pb-[env(safe-area-inset-bottom)] sm:static sm:z-auto sm:-mr-3 sm:flex sm:gap-1 sm:border-0 sm:pb-0"
+        >
+          {PAGES.map(({ href, name, icon: Icon, also }) => {
+            const here = path === href || path === also;
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={path === href ? "page" : here ? "true" : undefined}
+                className={cn(
+                  "relative flex min-h-14 flex-col items-center justify-center gap-0.5 px-3 text-[13px] font-semibold sm:flex-row sm:gap-2 sm:text-base",
+                  !here && "text-white/80 hover:text-white",
+                )}
+              >
+                <Icon className="size-5 sm:hidden" aria-hidden />
+                {name}
+                {/* One line for them all, so it slides from page to page */}
+                {here && (
+                  <motion.span
+                    layoutId="here"
+                    aria-hidden
+                    className="absolute inset-x-3 top-0 h-1 bg-sun sm:inset-x-0 sm:top-auto sm:bottom-0"
+                    transition={SLIDE}
+                  />
+                )}
+              </Link>
+            );
+          })}
         </nav>
       </div>
     </header>

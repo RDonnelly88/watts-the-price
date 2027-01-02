@@ -7,6 +7,7 @@ const signOf = (n: number, plus: boolean, dp = 2) => {
 };
 
 export const num = (n: number, dp = 0) => signOf(n, false, dp) + grouped(Math.abs(n), dp);
+export const pounds = (n: number) => `${n < -0.5 ? "−" : ""}£${num(Math.abs(n))}`;
 /** £, in millions or thousands: for P&L and exposures. */
 export function money(n: number, plus = false) {
   const a = Math.abs(n);

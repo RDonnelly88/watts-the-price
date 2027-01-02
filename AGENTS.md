@@ -24,7 +24,9 @@ The [README](README.md) says what it is, how to run it, and how the days are fet
 - **The name's only in `lib/site.ts`.** Nothing in the code, the database or what's saved is named after it, so it can change again.
 - **The days are real and aren't in the repo.** Every build fetches what `data/days.lock` names. Without `DATABASE_URL` it uses the copy in `public/days`, if there is one.
 - **Rows are only ever added** to the `gridgame` schema, or an old lock would stop matching.
-- **What the characters say is worked out from the day**, in `lib/cast.ts`.
+- **The characters don't speak.** How they look is worked out from how much power there is from each, in `lib/cast.ts`.
+- **A battery is filling or emptying.** `made` has one taken from the other, and `gave` is what came out. Add up `gave`.
+- **The system price is one for the country.** A balancing price belongs to a station, and each has its own.
 - **Yesterday arrives by itself** each morning (`.github/workflows/daily.yml`). That job merges its own pull request once `ci.yml` and `browser.yml` pass, so what they check is all that stands in front of the live site.
 - **The credits stay.** Elexon's licence asks for theirs.
 - **Dependabot's pull requests are checked on made-up days** (`scripts/made-up.ts`), as it isn't given the database login, and Vercel doesn't build them. So the tests have to pass on those days as well as the real ones: `DAYS=made-up npm run days`.

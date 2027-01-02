@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 
 import { get } from "@/lib/api";
-import type { Day } from "@/lib/day";
+import type { Day, Forecast } from "@/lib/day";
+import { ALONE } from "@/lib/site";
 import { fileOf, type Live, type StationDay, type Stations } from "@/lib/station";
 
 /*
@@ -10,7 +11,7 @@ import { fileOf, type Live, type StationDay, type Stations } from "@/lib/station
  */
 
 /** Where the days are: beside the page when it's one file, and in /days on the site. */
-const DATA = process.env.NEXT_PUBLIC_ONE_FILE === "yes" ? "" : "/days/";
+const DATA = ALONE ? "" : "/days/";
 const EVERY = 5 * 60_000;
 
 /** Every day there is. */
@@ -38,4 +39,14 @@ export const useLive = () =>
     queryFn: () => get<Live>("/now"),
     staleTime: EVERY,
     refetchInterval: EVERY,
+    enabled: !ALONE,
+  });
+
+/** The wind that's forecast for a day that's still to come. It's looked at again every half hour. */
+export const useForecast = (date: string) =>
+  useQuery({
+    queryKey: ["forecast", date],
+    queryFn: () => get<Forecast>(`/forecast/${date}`),
+    staleTime: 6 * EVERY,
+    refetchInterval: 6 * EVERY,
   });

@@ -23,24 +23,24 @@
 
 ---
 
-Every day in it really happened on Britain's grid. You see how one went, then say how windy the next one was and what
-power cost, for a week at a time. You get help, of a sort:
+Once a day, say how windy Britain's going to be tomorrow and what power's going to cost. You've until midnight, and the
+real numbers come in the morning after it's over.
 
-- **Gail** is the wind. Left a scarf in Norway.
-- **Ray** is the sun. Did you see Ray? Everyone saw Ray.
-- **Celia** is a battery. Buy low, sell high, have a biscuit.
-- **Bernie** is the gas plant, and fills in when Gail's having a quiet day.
-- **Isla Watt** has had the forecast, and isn't sure about it.
+- **Play.** What's forecast, what it's been like lately, and your call on tomorrow. The last one's scored next to what
+  you'd have got for going with the forecast.
+- **Why.** What wind and sun do to the price, how often there's plenty of each kind of power, and the duck curve, from every half hour of the past year.
+- **Map.** What every big power station's generating right now, on any day of the past year, or over all of it. Zoom in,
+  and tap one for what it planned, what it was told to change, what it was paid for that, and what it generated.
+- **Charts.** Where the power came from, what it cost each half hour, when the batteries and the pumped hydro filled up
+  and emptied, and what each kind earned.
 
-Then there's what's behind it:
+A wind turbine, the sun, a nuclear plant, a gas plant, a battery and a cable to the neighbours show what's going on
+without saying a word.
 
-- **The guess.** Tomorrow's wind and tomorrow's price, from what today looked like.
-- **The map.** What every power station's generating right now, on any day of the past year, or over all of it. Tap one
-  for what it planned, what it was told to change, and what it generated.
-- **The charts.** What the power came from, what it cost each half hour, and what each kind earned for it.
+If tomorrow's too long to wait, `/week` plays seven real days in a row from the past year. **Beat my score** sends
+somebody else the same week, with the score to beat in the link.
 
-There's no account, and scores stay in the player's browser. **Beat my score** sends somebody else the same week, with the
-score to beat in the link.
+There's no account, and calls and scores stay in the player's browser.
 
 ## Running it
 
@@ -61,12 +61,15 @@ npm run artifact    # the game as one page with its days beside it, in dist/
 |                                 |                                                                                          |
 | ------------------------------- | ---------------------------------------------------------------------------------------- |
 | `app/`, `components/`, `hooks/` | The site. `components/scene.tsx` and `people.tsx` draw the characters, `map.tsx` the map |
-| `lib/week.ts`                   | A week of guesses, and how they're marked                                                |
+| `lib/daily.ts`                  | One call a day: when it closes, when it's scored, and how they're going                  |
+| `lib/week.ts`                   | A week of guesses, and how any guess is marked                                           |
 | `lib/challenge.ts`              | Beat my score: writing the link and reading it                                           |
 | `lib/store.ts`                  | What the player's done, in their own browser                                             |
-| `app/now/`                      | Today so far, asked of Elexon when somebody looks                                        |
+| `app/now/`, `app/forecast/`     | Today so far and tomorrow's wind, asked of Elexon when somebody looks                    |
 | `lib/day.ts`, `lib/station.ts`  | What a day and a power station are, and the sums on them                                 |
-| `lib/cast.ts`                   | Who's in it, and what they say about a day, worked out from the day                      |
+| `lib/cast.ts`, `lib/story.ts`   | How the characters look, and what there is to say about a day, worked out from the day   |
+| `lib/why.ts`                    | What wind and sun do to the price, and the duck curve                                    |
+| `lib/view.ts`                   | Which part of the map's in view                                                          |
 | `lib/queries.ts`, `lib/api.ts`  | Everything the site asks for, through React Query                                        |
 | `lib/motion.ts`                 | How things move, with Motion                                                             |
 | `lib/elexon.ts`                 | Reading Elexon's feeds                                                                   |
@@ -97,12 +100,21 @@ merges the lock through a pull request, which deploys it. A run that fails chang
 GitHub Actions to create and approve pull requests" ticked in the repository's Actions settings.
 
 What each station generated goes in up to three times, and the newest counts. The next morning it's what the station
-planned plus what it was told to change, which is close. About a week later it's the meter readings, and after a month
+planned plus what it was told to change, and no more than it said it could give, which is close. About a week later it's the meter readings, and after a month
 it's those again, as they get corrected. Where a meter plainly wasn't read the first time, or was in back to front, the
 plan's used until it's corrected.
 
-"Right now" on the map isn't in the database. `app/now/route.ts` asks Elexon for today so far, and Vercel keeps the
-answer for four minutes, so it's one set of requests however many people are looking.
+Elexon's half hours aren't always right. It's put solar out twice, and when some of its five-minute readings don't arrive
+it counts them as nothing, so `lib/elexon.ts` takes the newest solar and draws straight across the gaps. If how a day's
+read changes, put the time in `READ_SINCE` in `scripts/fetch.ts`, and the days from before it are read again, a few
+months' worth each morning. They go in beside what was there, and the newest counts.
+
+What's happening right now and tomorrow's forecast aren't in the database. `app/now` and `app/forecast` ask Elexon for
+them, and Vercel keeps each answer for a few minutes, so it's one set of requests however many people are looking.
+
+Elexon counts batteries in with everything else that's small. They're taken out of that by adding up the battery
+stations, which is why a battery that isn't in `gridgame.stations` shows up as part of "the rest". Days fetched before
+anyone kept what the batteries use to fill up are fetched again, a few months' worth each morning, until they all have it.
 
 ## Deploying
 
